@@ -24,7 +24,7 @@ jobs:
 
       - name: Apply the working tree patch
         run: |
-          git apply --binary --verbose follow-r3.patch
+          git apply --binary --verbose goldbar-r2.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Grant execute permission for gradlew
