@@ -1,4 +1,4 @@
-name: Build CloudStream
+name: Compile check (stable release Kotlin)
 
 on:
   workflow_dispatch:
@@ -7,9 +7,9 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  compile:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
 
@@ -22,20 +22,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Apply the cast working tree
+        run: |
+          git apply --binary --verbose cast-dlna-main.patch
+          echo "changed files: $(git status --porcelain | wc -l)"
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build stable release (unsigned)
-        run: ./gradlew assembleStableRelease --stacktrace --no-daemon
-
-      - name: Show outputs
-        run: |
-          ls -l app/build/outputs/apk/stable/release/ || true
-          sha256sum app/build/outputs/apk/stable/release/*.apk || true
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v7
-        with:
-          name: cloudstream-stable-release-unsigned
-          path: app/build/outputs/apk/stable/release/*.apk
-          if-no-files-found: error
+      - name: Compile stable release Kotlin
+        run: ./gradlew :app:compileStableReleaseKotlin --stacktrace --no-daemon
