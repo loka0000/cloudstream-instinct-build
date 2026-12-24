@@ -22,9 +22,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Apply the cast working tree
+      - name: Apply the working tree patch
         run: |
-          git apply --binary --verbose cast-dlna-r5.patch
+          git apply --binary --verbose follow-r1.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Grant execute permission for gradlew
