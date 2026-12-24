@@ -3313,10 +3313,10 @@ index 6ff3ab5..d57f6bc 100644
      override fun attachBaseContext(base: Context?) {
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaNotification.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaNotification.kt
 new file mode 100644
-index 0000000..c12390d
+index 0000000..2f48136
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaNotification.kt
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,83 @@
 +package com.lagradost.cloudstream3.remote
 +
 +import android.annotation.SuppressLint
@@ -3367,7 +3367,11 @@ index 0000000..c12390d
 +            .setContentTitle(title ?: context.getString(R.string.remote_unknown_media))
 +            .setContentText(text)
 +            .setContentIntent(open)
-+            .setOngoing(true)
++            // Dismissible, and dismissing it ends the session: a notification that cannot be
++            // swiped away would otherwise outlive the cast it describes until the app is opened.
++            .setOngoing(false)
++            .setAutoCancel(true)
++            .setDeleteIntent(stop)
 +            .setShowWhen(false)
 +            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 +            .addAction(0, context.getString(R.string.remote_stop), stop)
@@ -3396,12 +3400,322 @@ index 0000000..c12390d
 +        manager.createNotificationChannel(channel)
 +    }
 +}
+diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaProxy.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaProxy.kt
+new file mode 100644
+index 0000000..de49525
+--- /dev/null
++++ b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaProxy.kt
+@@ -0,0 +1,304 @@
++package com.lagradost.cloudstream3.remote
++
++import com.lagradost.cloudstream3.mvvm.logError
++import fi.iki.elonen.NanoHTTPD
++import java.io.BufferedInputStream
++import java.io.ByteArrayOutputStream
++import java.io.FilterInputStream
++import java.io.InputStream
++import java.net.HttpURLConnection
++import java.net.Inet4Address
++import java.net.NetworkInterface
++import java.net.URI
++import java.net.URL
++import java.net.URLEncoder
++import java.util.UUID
++import java.util.concurrent.Semaphore
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * The phone in the middle.
++ *
++ * A television asks for a bare URL and sends no Referer and no User-Agent, and his sources answer
++ * those with a 403 while the renderer still reports that the cast worked. So the chosen link is
++ * served from the phone instead: the television asks this server, this server asks the source with
++ * the link's own headers, and the bytes come back through it.
++ *
++ * Playlists are rewritten on the way out, because an HLS source wants the same headers on every
++ * segment and key, not only on the playlist. Every child URL is pointed back at this server.
++ *
++ * One upstream request at a time, and the server is stopped with the session: nothing here
++ * outlives the cast it was started for.
++ */
++object DlnaProxy {
++    private const val PATH_PREFIX = "/v/"
++    private const val PORT_START = 8099
++    private const val PORT_TRIES = 10
++    private const val CONNECT_TIMEOUT_MS = 10_000
++    private const val READ_TIMEOUT_MS = 20_000
++    private const val MAX_PLAYLIST_BYTES = 4 * 1024 * 1024
++    private const val LOCK_WAIT_SECONDS = 30L
++    private const val DEFAULT_UA =
++        "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) " +
++            "Chrome/122.0.0.0 Mobile Safari/537.36"
++
++    @Volatile
++    private var server: Server? = null
++
++    @Volatile
++    private var token: String = ""
++
++    @Volatile
++    private var headers: Map<String, String> = emptyMap()
++
++    @Volatile
++    private var baseUrl: String? = null
++
++    fun isRunning(): Boolean = server?.isAlive == true
++
++    /**
++     * The phone's own address on the local network. Without one there is nothing for a television
++     * to reach, and the cast is refused at the point of choosing rather than sent to fail.
++     */
++    fun localAddress(): String? = runCatching {
++        NetworkInterface.getNetworkInterfaces().toList()
++            .filter { it.isUp && !it.isLoopback }
++            .flatMap { it.inetAddresses.toList() }
++            .filterIsInstance<Inet4Address>()
++            .firstOrNull { it.isSiteLocalAddress }
++            ?.hostAddress
++    }.getOrNull()
++
++    /** Whether a link can be served from the phone at all. */
++    fun canServe(url: String): Boolean {
++        val lower = url.lowercase()
++        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
++        return localAddress() != null
++    }
++
++    /**
++     * Start serving with the headers the source wants. Null means the phone has no reachable
++     * address or no port could be opened, and the caller must say so instead of casting.
++     */
++    fun start(linkHeaders: Map<String, String>): String? {
++        headers = linkHeaders
++        val address = localAddress() ?: return null
++        server?.let { if (it.isAlive) return baseUrl }
++        var started: Server? = null
++        for (port in PORT_START until PORT_START + PORT_TRIES) {
++            val candidate = Server(port)
++            val ok = runCatching {
++                candidate.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
++            }.isSuccess
++            if (ok) {
++                started = candidate
++                break
++            }
++        }
++        val live = started ?: return null
++        val newToken = UUID.randomUUID().toString().replace("-", "").take(16)
++        server = live
++        token = newToken
++        baseUrl = "http://$address:${live.listeningPort}/v/$newToken"
++        return baseUrl
++    }
++
++    /** The URL the television is given for one upstream URL. */
++    fun localUrl(upstream: String): String? {
++        val base = baseUrl ?: return null
++        return "$base?u=" + URLEncoder.encode(upstream, "UTF-8")
++    }
++
++    /** Stop serving. Called when the session ends, never later. */
++    fun stop() {
++        runCatching { server?.stop() }
++        server = null
++        baseUrl = null
++        token = ""
++        headers = emptyMap()
++    }
++
++    private class Server(port: Int) : NanoHTTPD(port) {
++        /** A television fetches one thing at a time; this keeps the phone to the same pace. */
++        private val oneAtATime = Semaphore(1, true)
++
++        override fun serve(session: IHTTPSession): Response {
++            val uri = session.uri ?: return plain(Response.Status.BAD_REQUEST, "bad request")
++            if (!uri.startsWith(PATH_PREFIX) || !uri.removePrefix(PATH_PREFIX).startsWith(DlnaProxy.token)) {
++                return plain(Response.Status.NOT_FOUND, "not found")
++            }
++            val target = session.parameters["u"]?.firstOrNull()?.takeIf { it.isNotBlank() }
++                ?: return plain(Response.Status.BAD_REQUEST, "missing url")
++            if (!DlnaProxy.canServe(target)) return plain(Response.Status.BAD_REQUEST, "bad url")
++
++            if (!oneAtATime.tryAcquire(LOCK_WAIT_SECONDS, TimeUnit.SECONDS)) {
++                return plain(Response.Status.SERVICE_UNAVAILABLE, "busy")
++            }
++            var handedOff = false
++            try {
++                val connection = open(target, session.headers)
++                val status = connection.responseCode
++                if (status >= 400) {
++                    runCatching { connection.errorStream?.close() }
++                    runCatching { connection.disconnect() }
++                    return plain(
++                        Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR,
++                        "upstream $status"
++                    )
++                }
++                val contentType = connection.contentType
++                if (isPlaylist(target, contentType)) {
++                    val body = readPlaylist(connection) ?: return plain(
++                        Response.Status.BAD_GATEWAY,
++                        "upstream read failed"
++                    )
++                    val rewritten = rewritePlaylist(body, target)
++                    return newFixedLengthResponse(
++                        Response.Status.lookup(status) ?: Response.Status.OK,
++                        "application/vnd.apple.mpegurl",
++                        rewritten
++                    )
++                }
++
++                val length = connection.contentLengthLong
++                val body = streamOf(connection, oneAtATime)
++                handedOff = true
++                val response = if (length >= 0) {
++                    newFixedLengthResponse(
++                        Response.Status.lookup(status) ?: Response.Status.OK,
++                        contentType ?: "application/octet-stream",
++                        body,
++                        length
++                    )
++                } else {
++                    newChunkedResponse(
++                        Response.Status.lookup(status) ?: Response.Status.OK,
++                        contentType ?: "application/octet-stream",
++                        body
++                    )
++                }
++                response.addHeader("Accept-Ranges", "bytes")
++                connection.getHeaderField("Content-Range")?.let {
++                    response.addHeader("Content-Range", it)
++                }
++                return response
++            } catch (t: Throwable) {
++                logError(t)
++                return plain(Response.Status.INTERNAL_ERROR, "proxy failed")
++            } finally {
++                // A streamed body keeps the slot until the response is written and closed.
++                if (!handedOff) oneAtATime.release()
++            }
++        }
++
++        private fun open(target: String, incoming: Map<String, String>): HttpURLConnection {
++            val connection = URL(target).openConnection() as HttpURLConnection
++            connection.instanceFollowRedirects = true
++            connection.connectTimeout = CONNECT_TIMEOUT_MS
++            connection.readTimeout = READ_TIMEOUT_MS
++            DlnaProxy.headers.forEach { (key, value) ->
++                if (key.isNotBlank()) runCatching { connection.setRequestProperty(key, value) }
++            }
++            if (DlnaProxy.headers.keys.none { it.equals("user-agent", ignoreCase = true) }) {
++                connection.setRequestProperty("User-Agent", DEFAULT_UA)
++            }
++            incoming["range"]?.let { runCatching { connection.setRequestProperty("Range", it) } }
++            return connection
++        }
++
++        private fun isPlaylist(target: String, contentType: String?): Boolean {
++            if (contentType != null && contentType.contains("mpegurl", ignoreCase = true)) return true
++            // Some sources serve a playlist from a URL that does not end in .m3u8, and with a
++            // generic content type. Anything that mentions one is treated as a playlist.
++            return target.lowercase().contains(".m3u")
++        }
++
++        private fun readPlaylist(connection: HttpURLConnection): String? = runCatching {
++            val out = ByteArrayOutputStream()
++            connection.inputStream.use { input ->
++                val buffer = ByteArray(16 * 1024)
++                while (true) {
++                    val read = input.read(buffer)
++                    if (read <= 0) break
++                    if (out.size() + read > MAX_PLAYLIST_BYTES) break
++                    out.write(buffer, 0, read)
++                }
++            }
++            out.toString("UTF-8")
++        }.onFailure { logError(it) }.getOrNull()
++
++        /** Every URI in the playlist goes back through this server, so headers apply to all of it. */
++        private fun rewritePlaylist(body: String, base: String): String {
++            val out = StringBuilder(body.length + 256)
++            body.lineSequence().forEach { line ->
++                val trimmed = line.trim()
++                when {
++                    trimmed.isEmpty() -> out.append(line).append('\n')
++                    trimmed.startsWith("#") -> out.append(rewriteTag(line, base)).append('\n')
++                    else -> out.append(proxied(trimmed, base)).append('\n')
++                }
++            }
++            return out.toString()
++        }
++
++        private val uriAttribute = Regex("URI=\"([^\"]+)\"")
++
++        private fun rewriteTag(line: String, base: String): String {
++            if (!line.contains("URI=\"")) return line
++            return uriAttribute.replace(line) { match ->
++                "URI=\"" + proxied(match.groupValues[1], base) + "\""
++            }
++        }
++
++        private fun proxied(reference: String, base: String): String {
++            val absolute = runCatching { URI(base).resolve(reference).toString() }.getOrNull()
++                ?: reference
++            return DlnaProxy.localUrl(absolute) ?: absolute
++        }
++
++        /**
++         * The body, with the single-request slot given back when the television is done with it.
++         * NanoHTTPD closes this stream once the response has been written.
++         */
++        private fun streamOf(connection: HttpURLConnection, lock: Semaphore): InputStream {
++            val released = AtomicBoolean(false)
++            fun giveBack() {
++                if (released.compareAndSet(false, true)) lock.release()
++            }
++            return object : FilterInputStream(BufferedInputStream(connection.inputStream)) {
++                // The slot goes back when the body is done, whether that is the end of the stream
++                // or the television hanging up in the middle of a seek.
++                override fun read(): Int {
++                    val byte = try {
++                        super.read()
++                    } catch (t: Throwable) {
++                        giveBack()
++                        throw t
++                    }
++                    if (byte < 0) giveBack()
++                    return byte
++                }
++
++                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
++                    val count = try {
++                        super.read(buffer, offset, length)
++                    } catch (t: Throwable) {
++                        giveBack()
++                        throw t
++                    }
++                    if (count < 0) giveBack()
++                    return count
++                }
++
++                override fun close() {
++                    runCatching { super.close() }
++                    giveBack()
++                }
++            }
++        }
++
++        private fun plain(status: Response.Status, text: String): Response =
++            newFixedLengthResponse(status, "text/plain", text)
++    }
++}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaQueue.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaQueue.kt
 new file mode 100644
-index 0000000..9b852ef
+index 0000000..5f906bb
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaQueue.kt
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,161 @@
 +package com.lagradost.cloudstream3.remote
 +
 +import com.lagradost.cloudstream3.sortUrls
@@ -3427,9 +3741,12 @@ index 0000000..9b852ef
 +        val item: Item,
 +        val url: String,
 +        val subtitleUrl: String?,
++        val subtitleMime: String?,
++        val subtitleName: String?,
 +        val source: String,
 +        val name: String,
-+        val quality: Int
++        val quality: Int,
++        val headers: Map<String, String>
 +    )
 +
 +    @Volatile
@@ -3448,9 +3765,14 @@ index 0000000..9b852ef
 +    @Volatile
 +    private var currentQuality: Int? = null
 +
-+    fun set(newItems: List<Item>, at: Int, chosen: ExtractorLink?) {
++    /** The subtitle he started with, so a switch keeps the same one when the episode has it. */
++    @Volatile
++    private var currentSubtitle: String? = null
++
++    fun set(newItems: List<Item>, at: Int, chosen: ExtractorLink?, subtitleName: String? = null) {
 +        items = newItems
 +        index = at.coerceIn(0, newItems.lastIndex.coerceAtLeast(0))
++        currentSubtitle = subtitleName
 +        chosen?.let {
 +            currentSource = it.source
 +            currentName = it.name
@@ -3464,6 +3786,7 @@ index 0000000..9b852ef
 +        currentSource = null
 +        currentName = null
 +        currentQuality = null
++        currentSubtitle = null
 +    }
 +
 +    fun hasNext(): Boolean = index >= 0 && index < items.lastIndex
@@ -3477,6 +3800,7 @@ index 0000000..9b852ef
 +        currentSource = resolved.source
 +        currentName = resolved.name
 +        currentQuality = resolved.quality
++        resolved.subtitleName?.let { currentSubtitle = it }
 +    }
 +
 +    suspend fun next(): Resolved? = resolve(index + 1)
@@ -3499,16 +3823,31 @@ index 0000000..9b852ef
 +        }.getOrDefault(false)
 +        if (!loaded || links.isEmpty()) return null
 +        val chosen = choose(links) ?: return null
++        val subtitle = matchSubtitle(subtitles)
 +        return Resolved(
 +            item = item,
 +            url = chosen.url,
-+            // No subtitle on a switch: we do not know which language he is watching, and guessing
-+            // one is worse than sending none.
-+            subtitleUrl = null,
++            subtitleUrl = subtitle?.url,
++            subtitleMime = subtitle?.mimeType,
++            subtitleName = subtitle?.name,
 +            source = chosen.source,
 +            name = chosen.name,
-+            quality = chosen.quality
++            quality = chosen.quality,
++            headers = chosen.getAllHeaders()
 +        )
++    }
++
++    /**
++     * The same subtitle he started with, by its own name, so switching episodes does not quietly
++     * change the language. Nothing when this episode does not offer it: a wrong subtitle is worse
++     * than none.
++     */
++    private fun matchSubtitle(subtitles: List<SubtitleData>): SubtitleData? {
++        val wanted = currentSubtitle ?: return null
++        subtitles.firstOrNull { it.name == wanted }?.let { return it }
++        val wantedName = wanted.substringBeforeLast(' ').trim()
++        if (wantedName.isEmpty()) return null
++        return subtitles.firstOrNull { it.name.substringBeforeLast(' ').trim() == wantedName }
 +    }
 +
 +    /**
@@ -3540,10 +3879,10 @@ index 0000000..9b852ef
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaRemote.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaRemote.kt
 new file mode 100644
-index 0000000..61280f4
+index 0000000..2ba7f98
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/remote/DlnaRemote.kt
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,312 @@
 +package com.lagradost.cloudstream3.remote
 +
 +import android.content.Context
@@ -3554,6 +3893,12 @@ index 0000000..61280f4
 +/** How long a television may go without answering before its session is treated as over. */
 +private const val SILENT_TIMEOUT_MS = 30_000L
 +
++/** How many stopped answers running end a session that has played. More than two, on purpose. */
++private const val STOPPED_ANSWERS_TO_END = 3
++
++/** A cast that has not started playing in this long did not land, whatever the renderer said. */
++private const val SWITCH_WATCHDOG_MS = 15_000L
++
 +/**
 + * The DLNA half of the remote, and the one owner of the library's lifetime.
 + *
@@ -3563,6 +3908,9 @@ index 0000000..61280f4
 + * The library keeps its own "connected" state longer than the session lasts, so this object keeps
 + * its own flag: a session exists only between a cast that landed and a stop, or until the
 + * television stops answering.
++ *
++ * The stream itself goes through [DlnaProxy], because a television sends no Referer and no
++ * User-Agent and his sources refuse those. The proxy lives and dies with the session.
 + */
 +object DlnaRemote {
 +    @Volatile
@@ -3590,6 +3938,18 @@ index 0000000..61280f4
 +    /** Only a session that has actually played can be ended by a stopped transport. */
 +    @Volatile
 +    private var sawPlayback = false
++
++    /** When the last cast was sent, while we wait for it to actually start playing. */
++    @Volatile
++    private var awaitingPlaybackSince = 0L
++
++    /** Set when a cast was accepted but never started, so the remote can say why it went. */
++    @Volatile
++    private var switchFailed = false
++
++    /** Set when the stop was asked for, so an ending session is not reported as a fault. */
++    @Volatile
++    private var deliberateStop = false
 +
 +    fun isLive(): Boolean = sessionLive
 +
@@ -3620,14 +3980,17 @@ index 0000000..61280f4
 +        return ensure(context)
 +    }
 +
-+    /** Give the engine back, and with it the multicast lock, when nothing is playing. */
++    /**
++     * Give the engine back, and with it the multicast lock, when nothing is playing. The queue is
++     * not touched here: leaving the discovery screen must not take next and previous away from a
++     * session that is about to start or already running.
++     */
 +    fun releaseIfIdle() {
 +        if (!initialized || sessionLive) return
 +        runCatching { DLNACast.cleanup() }
 +        initialized = false
 +        title = null
 +        deviceLabel = null
-+        DlnaQueue.clear()
 +    }
 +
 +    fun deviceName(): String? = deviceLabel
@@ -3640,15 +4003,31 @@ index 0000000..61280f4
 +        return runCatching { DLNACast.search(timeoutMs) }.getOrElse { emptyList() }
 +    }
 +
++    /**
++     * Hand the television a URL this phone serves, not the source's own, so the source's headers
++     * go out with every request. The subtitle goes through the same server for the same reason.
++     *
++     * [linkHeaders] are the chosen link's own headers, including its Referer.
++     */
 +    suspend fun cast(
 +        device: DLNACast.Device,
 +        url: String,
 +        mediaTitle: String?,
-+        subtitleUrl: String?
++        subtitleUrl: String?,
++        subtitleMime: String?,
++        linkHeaders: Map<String, String>
 +    ): Boolean {
 +        if (!initialized) return false
-+        val options = CastOptions(subtitleUri = subtitleUrl)
-+        val ok = runCatching { DLNACast.castToDevice(device, url, mediaTitle, options) }
++        // No server, no cast: a bare URL would be refused by the source while the television
++        // reported a success that shows nothing.
++        DlnaProxy.start(linkHeaders) ?: return false
++        val localUrl = DlnaProxy.localUrl(url) ?: url
++        val localSubtitle = subtitleUrl?.let { DlnaProxy.localUrl(it) ?: it }
++        val options = CastOptions(
++            subtitleUri = localSubtitle,
++            subtitleMimeType = subtitleMime?.takeIf { it.isNotBlank() } ?: "text/srt"
++        )
++        val ok = runCatching { DLNACast.castToDevice(device, localUrl, mediaTitle, options) }
 +            .getOrElse { false }
 +        if (ok) {
 +            title = mediaTitle
@@ -3656,17 +4035,39 @@ index 0000000..61280f4
 +            sessionLive = true
 +            sawPlayback = false
 +            stoppedAnswers = 0
++            switchFailed = false
++            deliberateStop = false
 +            lastAnswerAt = System.currentTimeMillis()
++            awaitingPlaybackSince = System.currentTimeMillis()
 +            // The library keeps the last position around; a new URL must not inherit it.
 +            runCatching { DLNACast.clearProgressCache() }
++        } else {
++            DlnaProxy.stop()
 +        }
 +        return ok
 +    }
 +
++    /** A cast that was accepted and never started: the remote says so instead of going quiet. */
++    fun consumeSwitchFailure(): Boolean {
++        val failed = switchFailed
++        switchFailed = false
++        return failed
++    }
++
++    /** True when he asked for the stop, so the screen does not call it a failure. */
++    fun consumeDeliberateStop(): Boolean {
++        val deliberate = deliberateStop
++        deliberateStop = false
++        return deliberate
++    }
++
 +    /**
-+     * The live session as one snapshot, or null when nothing of ours is playing. A television that
-+     * has stopped answering, or has reported itself stopped twice running, ends the session: the
-+     * bar, the notification and the engine go with it.
++     * The live session as one snapshot, or null when nothing of ours is playing.
++     *
++     * Silence is the only signal that a renderer is gone: the library maps every failed query to
++     * IDLE, so a busy or unreachable television would otherwise look stopped. Only a progress
++     * query that answers nothing counts as silence, and only after a long one. A real STOPPED
++     * answer ends a session that has played, after more than two of them running.
 +     */
 +    suspend fun snapshot(context: Context? = null): RemoteSnapshot? {
 +        if (!initialized || !sessionLive) return null
@@ -3675,42 +4076,56 @@ index 0000000..61280f4
 +            endSession(context)
 +            return null
 +        }
-+        // The transport state is asked live on every poll: a renderer that has stopped still
-+        // answers GetPositionInfo with zeroes, so a position query alone can never tell us.
 +        val transport = runCatching { DLNACast.getPlaybackState() }.getOrNull()
 +        val progress = runCatching { DLNACast.getProgress() }.getOrNull()
 +        val now = System.currentTimeMillis()
-+        if (transport != null) lastAnswerAt = now
-+        when (transport) {
-+            DLNACast.PlaybackState.STOPPED, DLNACast.PlaybackState.IDLE -> {
-+                // Two in a row, and only after it has actually played: a session that has not
-+                // started yet reports idle and must not be ended by its own start-up.
-+                if (sawPlayback) {
-+                    stoppedAnswers++
-+                    if (stoppedAnswers >= 2) {
-+                        endSession(context)
-+                        return null
-+                    }
-+                }
++        if (progress != null) lastAnswerAt = now
++
++        // A cast the television accepted but never started: the bar must not sit at zero forever.
++        val awaiting = awaitingPlaybackSince
++        if (awaiting > 0L) {
++            if (transport == DLNACast.PlaybackState.PLAYING) {
++                awaitingPlaybackSince = 0L
++            } else if (now - awaiting >= SWITCH_WATCHDOG_MS) {
++                awaitingPlaybackSince = 0L
++                switchFailed = true
++                endSession(context)
++                return null
 +            }
-+            null -> {
-+                // Nothing answered at all: only silence ends this, and only after a long one, so
-+                // a device whose position query fails while it plays is not killed.
++        }
++
++        when {
++            progress == null -> {
++                // Nothing answered at all: only silence ends this, and only after a long one.
 +                if (now - lastAnswerAt >= SILENT_TIMEOUT_MS) {
 +                    endSession(context)
 +                    return null
 +                }
 +            }
-+            else -> {
++            transport == DLNACast.PlaybackState.STOPPED -> {
++                if (sawPlayback) {
++                    stoppedAnswers++
++                    if (stoppedAnswers >= STOPPED_ANSWERS_TO_END) {
++                        endSession(context)
++                        return null
++                    }
++                }
++            }
++            transport == DLNACast.PlaybackState.PLAYING -> {
 +                sawPlayback = true
 +                stoppedAnswers = 0
 +            }
++            else -> {
++                // Paused, buffering or idle: a pause is not an ending, and start-up is idle.
++                stoppedAnswers = 0
++            }
 +        }
-+        // The renderer's own reading: the library's cached state starts at -1 and is only filled
-+        // by a query, so a cache-only read would say "unknown" forever.
++
++        // The renderer's own reading, and nothing else: the library's cached state can hold a
++        // number the television has long since left, and an old number shown as the current one
++        // is worse than saying it is unknown.
 +        val fresh = runCatching { DLNACast.getVolume() }.getOrNull()
 +        val volume = fresh?.first?.takeIf { it in 0..100 }
-+            ?: state.volume.takeIf { it in 0..100 }
 +        val muted = fresh?.second ?: state.isMuted
 +        return RemoteSnapshot(
 +            protocol = RemoteProtocol.DLNA,
@@ -3731,6 +4146,7 @@ index 0000000..61280f4
 +    suspend fun pause(): Boolean = runCatching { DLNACast.pause() }.getOrDefault(false)
 +
 +    suspend fun stop(): Boolean {
++        deliberateStop = true
 +        val ok = runCatching { DLNACast.stop() }.getOrDefault(false)
 +        endSession(null)
 +        return ok
@@ -3744,6 +4160,8 @@ index 0000000..61280f4
 +        stoppedAnswers = 0
 +        lastAnswerAt = 0L
 +        sawPlayback = false
++        awaitingPlaybackSince = 0L
++        DlnaProxy.stop()
 +        DlnaQueue.clear()
 +        if (context != null) DlnaNotification.cancel(context)
 +        runCatching { DLNACast.cleanup() }
@@ -3770,8 +4188,8 @@ index 0000000..61280f4
 +    suspend fun readVolume(): Int? {
 +        runCatching { DLNACast.refreshVolumeCache() }
 +        val fresh = runCatching { DLNACast.getVolume() }.getOrNull()
++        // No fallback to the cached state: a stale number read back as current is a lie.
 +        return fresh?.first?.takeIf { it in 0..100 }
-+            ?: runCatching { DLNACast.getState().volume }.getOrNull()?.takeIf { it in 0..100 }
 +    }
 +
 +    suspend fun setMuted(muted: Boolean): Boolean =
@@ -3811,10 +4229,10 @@ index 0000000..262af95
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteHub.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteHub.kt
 new file mode 100644
-index 0000000..933e8df
+index 0000000..c016417
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteHub.kt
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,111 @@
 +package com.lagradost.cloudstream3.remote
 +
 +import android.app.Activity
@@ -3856,7 +4274,10 @@ index 0000000..933e8df
 +    private fun castSnapshot(context: Context): RemoteSnapshot? {
 +        val session = castSession(context) ?: return null
 +        val client = session.remoteMediaClient ?: return null
-+        val metadata = client.mediaInfo?.metadata
++        // A session that is merely connected has nothing to show: without media info the bar
++        // would read "nothing playing" with a play button that cannot do anything.
++        val media = client.mediaInfo ?: return null
++        val metadata = media.metadata
 +        val duration = client.streamDuration
 +        return RemoteSnapshot(
 +            protocol = RemoteProtocol.CHROMECAST,
@@ -3895,6 +4316,15 @@ index 0000000..933e8df
 +        }
 +    }
 +
++    /** Stop the session that is up, from the bar, without opening the remote first. */
++    suspend fun stop(context: Context, protocol: RemoteProtocol): Boolean = when (protocol) {
++        RemoteProtocol.DLNA -> DlnaRemote.stop()
++        RemoteProtocol.CHROMECAST -> {
++            val client = castSession(context)?.remoteMediaClient
++            if (client == null) false else runCatching { client.stop() }.isSuccess
++        }
++    }
++
 +    suspend fun seekTo(context: Context, protocol: RemoteProtocol, positionMs: Long): Boolean =
 +        when (protocol) {
 +            RemoteProtocol.DLNA -> DlnaRemote.seekTo(positionMs)
@@ -3916,10 +4346,10 @@ index 0000000..933e8df
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteSnapshot.kt b/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteSnapshot.kt
 new file mode 100644
-index 0000000..dfa5215
+index 0000000..110fcaf
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/remote/RemoteSnapshot.kt
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,44 @@
 +package com.lagradost.cloudstream3.remote
 +
 +/** Which protocol is driving the session that is live right now. */
@@ -3958,11 +4388,14 @@ index 0000000..dfa5215
 +    val canSeek: Boolean = false,
 +    val canVolume: Boolean = false
 +) {
-+    /** A session with something in it, which is what puts the bar up. */
-+    val hasMedia: Boolean get() = title != null || positionMs != null
++    /**
++     * A session with something in it, which is what puts the bar up. A snapshot only exists when
++     * media is actually loaded, so this is a last guard rather than the rule.
++     */
++    val hasMedia: Boolean get() = title != null || subtitle != null || positionMs != null
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/ControllerActivity.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/ControllerActivity.kt
-index f00fd80..95a65cc 100644
+index f00fd80..a31a908 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/ControllerActivity.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/ControllerActivity.kt
 @@ -1,6 +1,8 @@
@@ -3974,7 +4407,7 @@ index f00fd80..95a65cc 100644
  import android.util.Log
  import android.view.Menu
  import android.view.View.GONE
-@@ -8,10 +10,14 @@ import android.view.View.INVISIBLE
+@@ -8,10 +10,15 @@ import android.view.View.INVISIBLE
  import android.view.View.VISIBLE
  import android.widget.AbsListView
  import android.widget.ArrayAdapter
@@ -3984,12 +4417,13 @@ index f00fd80..95a65cc 100644
  import android.widget.ListView
 +import android.widget.SeekBar
 +import android.widget.TextView
++import android.widget.Toast
  import androidx.appcompat.app.AlertDialog
 +import androidx.preference.PreferenceManager
  import com.fasterxml.jackson.annotation.JsonProperty
  import com.google.android.gms.cast.MediaLoadOptions
  import com.google.android.gms.cast.MediaQueueItem
-@@ -20,6 +26,7 @@ import com.google.android.gms.cast.MediaStatus.REPEAT_MODE_REPEAT_OFF
+@@ -20,6 +27,7 @@ import com.google.android.gms.cast.MediaStatus.REPEAT_MODE_REPEAT_OFF
  import com.google.android.gms.cast.MediaTrack
  import com.google.android.gms.cast.TextTrackStyle
  import com.google.android.gms.cast.framework.CastButtonFactory
@@ -3997,7 +4431,7 @@ index f00fd80..95a65cc 100644
  import com.google.android.gms.cast.framework.CastSession
  import com.google.android.gms.cast.framework.media.RemoteMediaClient
  import com.google.android.gms.cast.framework.media.uicontroller.UIController
-@@ -46,6 +53,7 @@ import com.lagradost.cloudstream3.utils.Qualities
+@@ -46,6 +54,7 @@ import com.lagradost.cloudstream3.utils.Qualities
  import com.lagradost.cloudstream3.utils.UIHelper.dismissSafe
  import kotlinx.serialization.SerialName
  import kotlinx.serialization.Serializable
@@ -4005,7 +4439,7 @@ index f00fd80..95a65cc 100644
  import org.json.JSONObject
  
  private fun RemoteMediaClient.getItemIndex(): Int? {
-@@ -79,6 +87,27 @@ class SkipNextEpisodeController(val view: ImageView) : UIController() {
+@@ -79,6 +88,27 @@ class SkipNextEpisodeController(val view: ImageView) : UIController() {
      }
  }
  
@@ -4033,7 +4467,7 @@ index f00fd80..95a65cc 100644
  @Serializable
  data class MetadataHolder(
      @JsonProperty("apiName") @SerialName("apiName") val apiName: String,
-@@ -357,7 +386,102 @@ class SkipTimeController(val view: ImageView, forwards: Boolean) : UIController(
+@@ -357,7 +387,107 @@ class SkipTimeController(val view: ImageView, forwards: Boolean) : UIController(
      }
  }
  
@@ -4061,8 +4495,13 @@ index f00fd80..95a65cc 100644
 +    /** The volume he wants, before any attenuation. Never the attenuated value. */
 +    private var normalVolume: Double? = null
 +    private var volumeLabel: TextView? = null
++    private var attenuationLabel: TextView? = null
 +    private var volumeDown: ImageView? = null
 +    private var volumeUp: ImageView? = null
++
++    /** Said once per run, so a receiver at its own minimum is not repeated on every press. */
++    private var floorWarned = false
++    private var refusalWarned = false
 +
 +    private val labelHandler = Handler(Looper.getMainLooper())
 +    private val labelTicker = object : Runnable {
@@ -4136,7 +4575,7 @@ index f00fd80..95a65cc 100644
      override fun onCreateOptionsMenu(menu: Menu): Boolean {
          super.onCreateOptionsMenu(menu)
          menuInflater.inflate(R.menu.cast_expanded_controller_menu, menu)
-@@ -370,7 +494,9 @@ class ControllerActivity : ExpandedControllerActivity() {
+@@ -370,7 +500,9 @@ class ControllerActivity : ExpandedControllerActivity() {
          val sourcesButton: ImageView = getButtonImageViewAt(0)
          val skipBackButton: ImageView = getButtonImageViewAt(1)
          val skipForwardButton: ImageView = getButtonImageViewAt(2)
@@ -4147,7 +4586,7 @@ index f00fd80..95a65cc 100644
          uiMediaController.bindViewToUIController(
              sourcesButton,
              SelectSourceController(sourcesButton, this)
-@@ -383,9 +509,161 @@ class ControllerActivity : ExpandedControllerActivity() {
+@@ -383,9 +515,181 @@ class ControllerActivity : ExpandedControllerActivity() {
              skipForwardButton,
              SkipTimeController(skipForwardButton, true)
          )
@@ -4194,12 +4633,15 @@ index f00fd80..95a65cc 100644
 +        volumeUp?.setOnClickListener { stepVolume(CAST_VOLUME_STEP) }
 +
 +        volumeLabel = findViewById(R.id.cast_volume_level)
++        attenuationLabel = findViewById(R.id.cast_attenuation_level)
 +        val toggle = findViewById<CheckBox>(R.id.cast_attenuation_toggle) ?: return
 +        val seek = findViewById<SeekBar>(R.id.cast_attenuation_seek) ?: return
 +
 +        toggle.isChecked = attenuationEnabled()
 +        seek.progress = attenuationLevel()
 +        seek.isEnabled = toggle.isChecked
++        // The number is on the control, the same as the DLNA remote shows.
++        attenuationLabel?.text = getString(R.string.remote_level_percent, attenuationLevel())
 +
 +        toggle.setOnCheckedChangeListener { _, checked ->
 +            prefs().edit().putBoolean(CAST_ATTENUATION_ENABLED_KEY, checked).apply()
@@ -4212,6 +4654,7 @@ index f00fd80..95a65cc 100644
 +                if (!fromUser) return
 +                val snapped = (progress / CAST_ATTENUATION_STEP) * CAST_ATTENUATION_STEP
 +                if (snapped != progress) bar?.progress = snapped
++                attenuationLabel?.text = getString(R.string.remote_level_percent, snapped)
 +            }
 +
 +            override fun onStartTrackingTouch(bar: SeekBar?) {}
@@ -4264,6 +4707,7 @@ index f00fd80..95a65cc 100644
 +     */
 +    private fun applyVolumeTarget(target: Double) {
 +        val session = currentCastSession() ?: return
++        val before = session.safeVolume()
 +        // setStreamVolume is the one that reports back; setVolume on the session returns nothing.
 +        val pending = session.remoteMediaClient?.let { client ->
 +            runCatching { client.setStreamVolume(target.coerceIn(0.0, 1.0)) }.getOrNull()
@@ -4277,9 +4721,20 @@ index f00fd80..95a65cc 100644
 +            // the session, which is the receiver's own report.
 +            val live = session.safeVolume()
 +            if (result.status.isSuccess && live != null) {
++                refusalWarned = false
 +                // Only the label follows the receiver; the volume he set is driven by his own
 +                // presses, so a late answer cannot pull a press backwards.
 +                updateVolumeLabel(live)
++                // A receiver at its own minimum takes the command and stays where it is. Say so
++                // rather than let the control claim a drop it did not make.
++                if (before != null && target < before && live >= before) {
++                    if (!floorWarned) {
++                        floorWarned = true
++                        Toast.makeText(this, R.string.remote_volume_floor, Toast.LENGTH_SHORT).show()
++                    }
++                } else {
++                    floorWarned = false
++                }
 +            } else {
 +                markVolumeUnavailable()
 +            }
@@ -4307,6 +4762,10 @@ index f00fd80..95a65cc 100644
 +        volumeUp?.isEnabled = false
 +        volumeDown?.alpha = 0.4f
 +        volumeUp?.alpha = 0.4f
++        if (!refusalWarned) {
++            refusalWarned = true
++            Toast.makeText(this, R.string.remote_volume_refused, Toast.LENGTH_SHORT).show()
++        }
      }
  }
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt
@@ -6237,10 +6696,10 @@ index 0000000..3c98b42
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaDiscoveryActivity.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaDiscoveryActivity.kt
 new file mode 100644
-index 0000000..fb00932
+index 0000000..51ab4e1
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaDiscoveryActivity.kt
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,179 @@
 +package com.lagradost.cloudstream3.ui.remote
 +
 +import android.content.Context
@@ -6256,6 +6715,7 @@ index 0000000..fb00932
 +import androidx.lifecycle.lifecycleScope
 +import com.lagradost.cloudstream3.R
 +import com.lagradost.cloudstream3.remote.DlnaNotification
++import com.lagradost.cloudstream3.remote.DlnaProxy
 +import com.lagradost.cloudstream3.remote.DlnaRemote
 +import com.yinnho.upnpcast.DLNACast
 +import kotlinx.coroutines.Job
@@ -6275,14 +6735,29 @@ index 0000000..fb00932
 +        private const val EXTRA_URL = "dlna_url"
 +        private const val EXTRA_TITLE = "dlna_title"
 +        private const val EXTRA_SUBTITLE = "dlna_subtitle"
++        private const val EXTRA_SUBTITLE_MIME = "dlna_subtitle_mime"
++        private const val EXTRA_HEADERS = "dlna_headers"
 +        private const val SEARCH_ROUND_MS = 1500L
 +        private const val SEARCH_ROUNDS = 3
 +
-+        fun intent(context: Context, url: String, title: String?, subtitleUrl: String?): Intent =
++        /**
++         * [headers] are the chosen link's own, including its Referer: the phone serves the stream
++         * with them, because the television sends neither.
++         */
++        fun intent(
++            context: Context,
++            url: String,
++            title: String?,
++            subtitleUrl: String?,
++            subtitleMime: String?,
++            headers: Map<String, String>
++        ): Intent =
 +            Intent(context, DlnaDiscoveryActivity::class.java)
 +                .putExtra(EXTRA_URL, url)
 +                .putExtra(EXTRA_TITLE, title)
 +                .putExtra(EXTRA_SUBTITLE, subtitleUrl)
++                .putExtra(EXTRA_SUBTITLE_MIME, subtitleMime)
++                .putExtra(EXTRA_HEADERS, HashMap(headers))
 +    }
 +
 +    private val found = LinkedHashMap<String, DLNACast.Device>()
@@ -6309,8 +6784,9 @@ index 0000000..fb00932
 +
 +    override fun onDestroy() {
 +        searchJob?.cancel()
-+        // Backed out without casting: give the engine back, and with it the multicast lock.
-+        if (!casting) DlnaRemote.releaseIfIdle()
++        // Only when this screen is actually done with: a rotation must not take the queue away
++        // from a cast that is about to start, which is what next and previous run on.
++        if (isFinishing) DlnaRemote.releaseIfIdle()
 +        super.onDestroy()
 +    }
 +
@@ -6359,12 +6835,28 @@ index 0000000..fb00932
 +        val url = intent.getStringExtra(EXTRA_URL) ?: return
 +        val title = intent.getStringExtra(EXTRA_TITLE)
 +        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE)
++        val subtitleMime = intent.getStringExtra(EXTRA_SUBTITLE_MIME)
++        @Suppress("DEPRECATION")
++        val headers = intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>
++            ?: hashMapOf()
++        if (!DlnaProxy.canServe(url)) {
++            status.setText(R.string.dlna_link_not_castable)
++            retry.isVisible = true
++            return
++        }
 +        casting = true
 +        progress.isVisible = true
 +        retry.isVisible = false
 +        status.setText(R.string.dlna_connecting)
 +        lifecycleScope.launch {
-+            val ok = DlnaRemote.cast(device, url, title, subtitle)
++            val ok = DlnaRemote.cast(
++                device,
++                url,
++                title,
++                subtitle,
++                subtitleMime,
++                headers
++            )
 +            progress.isVisible = false
 +            if (ok) {
 +                Toast.makeText(
@@ -6389,10 +6881,10 @@ index 0000000..fb00932
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaRemoteActivity.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaRemoteActivity.kt
 new file mode 100644
-index 0000000..959ade7
+index 0000000..58c7818
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/remote/DlnaRemoteActivity.kt
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,456 @@
 +package com.lagradost.cloudstream3.ui.remote
 +
 +import android.content.Context
@@ -6405,7 +6897,9 @@ index 0000000..959ade7
 +import android.widget.TextView
 +import androidx.appcompat.app.AppCompatActivity
 +import androidx.core.view.isVisible
++import androidx.lifecycle.Lifecycle
 +import androidx.lifecycle.lifecycleScope
++import androidx.lifecycle.repeatOnLifecycle
 +import androidx.preference.PreferenceManager
 +import com.lagradost.cloudstream3.R
 +import com.lagradost.cloudstream3.remote.DlnaNotification
@@ -6413,6 +6907,7 @@ index 0000000..959ade7
 +import com.lagradost.cloudstream3.remote.DlnaRemote
 +import com.lagradost.cloudstream3.remote.RemoteSnapshot
 +import com.lagradost.cloudstream3.remote.formatRemoteTime
++import com.lagradost.cloudstream3.utils.UIHelper.fixSystemBarsPadding
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.channels.Channel
 +import kotlinx.coroutines.delay
@@ -6481,9 +6976,16 @@ index 0000000..959ade7
 +    /** True once he has pressed stop, so the ending session is not reported as a fault. */
 +    private var stopping = false
 +
++    /** Said once per run of presses, so the television refusing to go quieter is not repeated. */
++    private var floorWarned = false
++    private var refusalWarned = false
++
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
 +        setContentView(R.layout.activity_dlna_remote)
++        // The same system-bar padding the rest of the app uses, so the volume and attenuation
++        // rows are reachable under the status and navigation bars.
++        fixSystemBarsPadding(findViewById(R.id.dlna_remote_root))
 +
 +        title = findViewById(R.id.dlna_remote_title)
 +        device = findViewById(R.id.dlna_remote_device)
@@ -6516,8 +7018,11 @@ index 0000000..959ade7
 +    }
 +
 +    override fun onDestroy() {
-+        volumeRequests.close()
-+        if (!DlnaRemote.isLive()) DlnaRemote.releaseIfIdle()
++        // Only when this screen is done with: a rotation must not drop the session's controls.
++        if (isFinishing) {
++            volumeRequests.close()
++            if (!DlnaRemote.isLive()) DlnaRemote.releaseIfIdle()
++        }
 +        super.onDestroy()
 +    }
 +
@@ -6627,7 +7132,14 @@ index 0000000..959ade7
 +                }
 +            }
 +            val ok = resolved != null &&
-+                DlnaRemote.cast(device, resolved.url, resolved.item.title, resolved.subtitleUrl)
++                DlnaRemote.cast(
++                    device,
++                    resolved.url,
++                    resolved.item.title,
++                    resolved.subtitleUrl,
++                    resolved.subtitleMime,
++                    resolved.headers
++                )
 +            if (ok && resolved != null) {
 +                DlnaQueue.advanceTo(resolved.item, resolved)
 +                DlnaNotification.show(
@@ -6659,22 +7171,27 @@ index 0000000..959ade7
 +
 +    private fun startPolling() {
 +        lifecycleScope.launch {
-+            while (isActive) {
-+                val current = DlnaRemote.snapshot(this@DlnaRemoteActivity)
-+                if (current == null) {
-+                    if (!stopping) {
-+                        Toast.makeText(
-+                            this@DlnaRemoteActivity,
-+                            R.string.dlna_not_answering,
-+                            Toast.LENGTH_SHORT
-+                        ).show()
++            repeatOnLifecycle(Lifecycle.State.STARTED) {
++                while (isActive) {
++                    val current = DlnaRemote.snapshot(this@DlnaRemoteActivity)
++                    if (current == null) {
++                        // A stop he asked for is not a fault; a cast that never started is not
++                        // silence either, and it says which it was.
++                        if (!stopping && !DlnaRemote.consumeDeliberateStop()) {
++                            val failed = DlnaRemote.consumeSwitchFailure()
++                            Toast.makeText(
++                                this@DlnaRemoteActivity,
++                                if (failed) R.string.dlna_switch_failed else R.string.dlna_not_answering,
++                                Toast.LENGTH_SHORT
++                            ).show()
++                        }
++                        finish()
++                        break
 +                    }
-+                    finish()
-+                    break
++                    snapshot = current
++                    render(current)
++                    delay(1000)
 +                }
-+                snapshot = current
-+                render(current)
-+                delay(1000)
 +            }
 +        }
 +    }
@@ -6685,12 +7202,44 @@ index 0000000..959ade7
 +     */
 +    private fun startVolumeWorker() {
 +        lifecycleScope.launch {
-+            for (target in volumeRequests) {
-+                val reported = DlnaRemote.setVolume(target)
-+                // The label follows the television; the volume his presses act on does not, so a
-+                // late answer cannot pull a press backwards or swallow the next one.
-+                confirmedVolume = reported
-+                renderVolume(reported)
++            repeatOnLifecycle(Lifecycle.State.STARTED) {
++                for (target in volumeRequests) {
++                    val previous = confirmedVolume
++                    val reported = DlnaRemote.setVolume(target)
++                    // The label follows the television; the volume his presses act on does not, so a
++                    // late answer cannot pull a press backwards or swallow the next one.
++                    confirmedVolume = reported
++                    renderVolume(reported)
++                    when {
++                        reported == null -> {
++                            // A refused volume is said out loud, the same as a refused seek.
++                            if (!refusalWarned) {
++                                refusalWarned = true
++                                Toast.makeText(
++                                    this@DlnaRemoteActivity,
++                                    R.string.remote_volume_refused,
++                                    Toast.LENGTH_SHORT
++                                ).show()
++                            }
++                        }
++                        previous != null && target < previous && reported >= previous -> {
++                            // The television would not go quieter: it is at its own minimum, and
++                            // the screen says so rather than claiming a drop it did not make.
++                            if (!floorWarned) {
++                                floorWarned = true
++                                Toast.makeText(
++                                    this@DlnaRemoteActivity,
++                                    R.string.remote_volume_floor,
++                                    Toast.LENGTH_SHORT
++                                ).show()
++                            }
++                        }
++                        else -> {
++                            floorWarned = false
++                            refusalWarned = false
++                        }
++                    }
++                }
 +            }
 +        }
 +    }
@@ -6716,8 +7265,12 @@ index 0000000..959ade7
 +        renderQueueButtons()
 +        if (current.volume != null) {
 +            confirmedVolume = current.volume
-+            if (normalVolume == null) {
-+                normalVolume = if (attenuationOn) unattenuate(current.volume) else current.volume
++            if (!attenuationOn) {
++                // With attenuation off the television is the base on every poll: a change made
++                // with its own remote must not leave the next press working from a stale number.
++                normalVolume = current.volume
++            } else if (normalVolume == null) {
++                normalVolume = unattenuate(current.volume)
 +            }
 +        }
 +        renderVolume(current.volume)
@@ -6789,7 +7342,7 @@ index 0000000..959ade7
 +    }
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
-index 38b24b2..9966b18 100644
+index 38b24b2..e86960e 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
 @@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.result
@@ -6808,11 +7361,14 @@ index 38b24b2..9966b18 100644
  import android.widget.Toast
  import androidx.appcompat.app.AlertDialog
  import androidx.core.view.isGone
-@@ -24,12 +26,21 @@ import androidx.core.view.isVisible
+@@ -23,13 +25,24 @@ import androidx.core.view.isInvisible
+ import androidx.core.view.isVisible
  import androidx.core.widget.NestedScrollView
  import androidx.core.widget.doOnTextChanged
++import androidx.lifecycle.Lifecycle
  import androidx.lifecycle.ViewModelProvider
 +import androidx.lifecycle.lifecycleScope
++import androidx.lifecycle.repeatOnLifecycle
  import androidx.lifecycle.viewModelScope
 +import androidx.mediarouter.app.MediaRouteChooserDialogFragment
 +import androidx.mediarouter.app.MediaRouteDialogFactory
@@ -6830,7 +7386,7 @@ index 38b24b2..9966b18 100644
  import com.google.android.material.bottomsheet.BottomSheetDialog
  import com.google.android.material.button.MaterialButton
  import com.lagradost.cloudstream3.APIHolder
-@@ -52,6 +63,9 @@ import com.lagradost.cloudstream3.mvvm.logError
+@@ -52,6 +65,9 @@ import com.lagradost.cloudstream3.mvvm.logError
  import com.lagradost.cloudstream3.mvvm.observe
  import com.lagradost.cloudstream3.mvvm.observeNullable
  import com.lagradost.cloudstream3.mvvm.safe
@@ -6840,7 +7396,7 @@ index 38b24b2..9966b18 100644
  import com.lagradost.cloudstream3.services.SubscriptionWorkManager
  import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.APP_STRING_SHARE
  import com.lagradost.cloudstream3.ui.BaseFragment
-@@ -107,6 +121,16 @@ import com.lagradost.cloudstream3.utils.txt
+@@ -107,6 +123,16 @@ import com.lagradost.cloudstream3.utils.txt
  import java.net.URLEncoder
  import java.util.concurrent.ConcurrentLinkedDeque
  import kotlin.math.roundToInt
@@ -6857,7 +7413,7 @@ index 38b24b2..9966b18 100644
  
  open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
      BindingCreator.Inflate(FragmentResultSwipeBinding::inflate)
-@@ -188,6 +212,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -188,6 +214,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
      protected lateinit var syncModel: SyncViewModel
  
      protected var resultBinding: FragmentResultBinding? = null
@@ -6873,7 +7429,7 @@ index 38b24b2..9966b18 100644
      protected var recommendationBinding: ResultRecommendationsBinding? = null
      protected var syncBinding: ResultSyncBinding? = null
  
-@@ -330,6 +363,100 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -330,6 +365,111 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          loadTrailer()
      }
  
@@ -6892,6 +7448,14 @@ index 38b24b2..9966b18 100644
 +            viewLifecycleOwner.lifecycleScope.launch {
 +                val current = remoteBarSnapshot ?: return@launch
 +                RemoteHub.togglePlay(requireContext().applicationContext, current)
++            }
++        }
++        // Stopping from the bar, without opening the remote first.
++        bar.remoteBarStop.setOnClickListener {
++            viewLifecycleOwner.lifecycleScope.launch {
++                val current = remoteBarSnapshot ?: return@launch
++                RemoteHub.stop(requireContext().applicationContext, current.protocol)
++                renderRemoteBar()
 +            }
 +        }
 +        bar.remoteBarSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -6918,9 +7482,12 @@ index 38b24b2..9966b18 100644
 +        })
 +
 +        viewLifecycleOwner.lifecycleScope.launch {
-+            while (isActive) {
-+                renderRemoteBar()
-+                delay(BAR_REFRESH_MS)
++            // Only while this screen is actually up: a page in the background has no bar to redraw.
++            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
++                while (isActive) {
++                    renderRemoteBar()
++                    delay(BAR_REFRESH_MS)
++                }
 +            }
 +        }
 +    }
@@ -6974,7 +7541,7 @@ index 38b24b2..9966b18 100644
      override fun onDestroyView() {
          PanelsChildGestureRegionObserver.Provider.get().let { obs ->
              resultBinding?.resultCastItems?.let {
-@@ -340,6 +467,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -340,6 +480,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          }
  
          updateUIEvent -= ::updateUI
@@ -6990,7 +7557,7 @@ index 38b24b2..9966b18 100644
          playerHostView?.release()
          playerBinding = null
          resultBinding?.resultScroll?.setOnClickListener(null)
-@@ -660,25 +796,87 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -660,25 +809,87 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                      )
                  }
              }
@@ -7090,7 +7657,7 @@ index 38b24b2..9966b18 100644
                              }
                              // this shit leaks for some reason
                              //castContext.addCastStateListener { state ->
-@@ -1099,6 +1297,27 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -1099,6 +1310,36 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
              }
          }
  
@@ -7101,6 +7668,15 @@ index 38b24b2..9966b18 100644
 +                val alreadyShowing =
 +                    parentFragmentManager.findFragmentByTag(CAST_CHOOSER_TAG) != null
 +                if (selector == null || alreadyShowing) {
++                    // No selector means cast is not available here at all: say so instead of
++                    // dropping him back on the same menu with nothing happening.
++                    if (selector == null) {
++                        Toast.makeText(
++                            requireContext(),
++                            R.string.cast_unavailable,
++                            Toast.LENGTH_SHORT
++                        ).show()
++                    }
 +                    viewModel.onCastDevicePickerClosed(false)
 +                } else {
 +                    // Shown directly rather than through the button: the button opens its
@@ -7118,7 +7694,7 @@ index 38b24b2..9966b18 100644
          observe(viewModel.trailers) { trailers ->
              setTrailers(trailers.flatMap { it.mirros }) // I don't care about subtitles yet!
          }
-@@ -1500,3 +1719,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -1500,3 +1741,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          }
      }
  }
@@ -7179,7 +7755,7 @@ index c316fae..f0b2961 100644
  
                      val firstUnwatched =
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
-index 17a698d..070e4b8 100644
+index 17a698d..6c26fb2 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
 @@ -11,6 +11,8 @@ import androidx.lifecycle.LiveData
@@ -7199,16 +7775,17 @@ index 17a698d..070e4b8 100644
  import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
  import com.lagradost.cloudstream3.ui.player.LOADTYPE_ALL
  import com.lagradost.cloudstream3.ui.player.LOADTYPE_CHROMECAST
-@@ -78,6 +81,8 @@ import com.lagradost.cloudstream3.ui.player.LOADTYPE_INAPP
+@@ -78,6 +81,9 @@ import com.lagradost.cloudstream3.ui.player.LOADTYPE_INAPP
  import com.lagradost.cloudstream3.ui.player.LOADTYPE_INAPP_DOWNLOAD
  import com.lagradost.cloudstream3.ui.player.RepoLinkGenerator
  import com.lagradost.cloudstream3.ui.player.SubtitleData
++import com.lagradost.cloudstream3.remote.DlnaProxy
 +import com.lagradost.cloudstream3.remote.DlnaQueue
 +import com.lagradost.cloudstream3.ui.remote.DlnaDiscoveryActivity
  import com.lagradost.cloudstream3.ui.result.EpisodeAdapter.Companion.getPlayerAction
  import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
  import com.lagradost.cloudstream3.utils.AppContextUtils.isConnectedToChromecast
-@@ -138,6 +143,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
+@@ -138,6 +144,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
  import com.lagradost.cloudstream3.utils.newExtractorLink
  import com.lagradost.cloudstream3.utils.txt
  import kotlinx.coroutines.CancellationException
@@ -7216,7 +7793,7 @@ index 17a698d..070e4b8 100644
  import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.Job
  import kotlinx.coroutines.cancelChildren
-@@ -1152,6 +1158,235 @@ class ResultViewModel2 : ViewModel() {
+@@ -1152,6 +1159,273 @@ class ResultViewModel2 : ViewModel() {
          }
      }
  
@@ -7299,8 +7876,12 @@ index 17a698d..070e4b8 100644
 +        postPopup(txt(R.string.cast_pick_output), options) { outputChoice ->
 +            when (outputChoice) {
 +                0 -> {
-+                    if (activity?.getCastSession() != null) {
-+                        startChromecast(activity, episode, links, subs, index)
++                    val act = activity
++                    if (act != null && !isCastAvailable(act)) {
++                        // No Cast on this device: say so instead of dropping back to this menu.
++                        showToast(act, R.string.cast_unavailable)
++                    } else if (act?.getCastSession() != null) {
++                        startChromecast(act, episode, links, subs, index)
 +                    } else {
 +                        pendingCast = PendingCast(episode, links, subs, index)
 +                        awaitingDevicePicker = true
@@ -7317,6 +7898,10 @@ index 17a698d..070e4b8 100644
 +        }
 +    }
 +
++    /** Whether this device can cast at all, which is not the same as having a session up. */
++    private fun isCastAvailable(act: Activity): Boolean =
++        runCatching { CastContext.getSharedInstance(act) }.getOrNull() != null
++
 +    /** The television list for DLNA, with the row he already chose travelling with it. */
 +    private fun startDlnaCast(
 +        episode: ResultEpisode,
@@ -7326,6 +7911,16 @@ index 17a698d..070e4b8 100644
 +    ) {
 +        val link = links.getOrNull(index) ?: return
 +        val act = activity ?: return
++        // A television sends no Referer and no User-Agent and his sources refuse those, so the
++        // stream is served from this phone. Without an address on the local network there is
++        // nothing to serve it on, and that is said here rather than sent to fail.
++        if (!DlnaProxy.canServe(link.url)) {
++            showToast(act, R.string.dlna_link_not_castable)
++            return
++        }
++        // One subtitle: the first the source offered. The flow has no language step, and a cast
++        // with none at all cannot be changed from the remote afterwards.
++        val subtitle = subs.firstOrNull()
 +        // The television has no Next of its own, so the episodes around this one travel with it.
 +        currentEpisodes[currentIndex ?: return]?.let { season ->
 +            val queue = season.map { queued ->
@@ -7335,16 +7930,21 @@ index 17a698d..070e4b8 100644
 +                        ?: queued.name ?: "Episode ${queued.episode}"
 +                )
 +            }
-+            DlnaQueue.set(queue, season.indexOfFirst { it.id == episode.id }, link)
++            DlnaQueue.set(
++                queue,
++                season.indexOfFirst { it.id == episode.id },
++                link,
++                subtitle?.name
++            )
 +        }
 +        act.startActivity(
 +            DlnaDiscoveryActivity.intent(
 +                act,
 +                link.url,
 +                act.getNameFull(episode.name, episode.episode, episode.season),
-+                // No subtitle: he picked a server and a quality, not a language, and the remote
-+                // cannot change it afterwards.
-+                null
++                subtitle?.url,
++                subtitle?.mimeType,
++                link.getAllHeaders()
 +            )
 +        )
 +    }
@@ -7372,14 +7972,29 @@ index 17a698d..070e4b8 100644
 +        )
 +    }
 +
-+    /** Drop the session he is on, which the hidden cast button can no longer do. */
++    /** Drop the session he is on, and say what actually happened rather than assuming it. */
 +    private fun disconnectCast() {
 +        val act = activity ?: return
 +        val session = act.getCastSession() ?: return
 +        runCatching {
 +            CastContext.getSharedInstance(act)?.sessionManager?.endCurrentSession(true)
 +        }
-+        showToast(act, R.string.cast_disconnected)
++        viewModelScope.launchSafe {
++            var ended = false
++            var waited = 0L
++            while (waited < 3_000L) {
++                if (act.getCastSession() == null) {
++                    ended = true
++                    break
++                }
++                delay(150L)
++                waited += 150L
++            }
++            showToast(
++                act,
++                if (ended) R.string.cast_disconnected else R.string.cast_disconnect_failed
++            )
++        }
 +    }
 +
 +    /**
@@ -7792,23 +8407,29 @@ index 0000000..fc0acb6
 +</LinearLayout>
 diff --git a/app/src/main/res/layout/activity_dlna_remote.xml b/app/src/main/res/layout/activity_dlna_remote.xml
 new file mode 100644
-index 0000000..c2b22cc
+index 0000000..c5c13b0
 --- /dev/null
 +++ b/app/src/main/res/layout/activity_dlna_remote.xml
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,263 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
 +  The remote for a DLNA session. Same controls as the Chromecast remote, addressed through the
 +  renderer instead of the Cast session: everything shown here is read back from the television.
 +-->
-+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
 +    xmlns:tools="http://schemas.android.com/tools"
++    android:id="@+id/dlna_remote_root"
 +    android:layout_width="match_parent"
 +    android:layout_height="match_parent"
 +    android:background="?attr/primaryBlackBackground"
-+    android:orientation="vertical"
-+    android:padding="16dp">
++    android:fillViewport="true">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:padding="16dp">
 +
 +    <TextView
 +        android:id="@+id/dlna_remote_title"
@@ -8051,13 +8672,14 @@ index 0000000..c2b22cc
 +            android:textSize="12sp"
 +            tools:text="50%" />
 +    </LinearLayout>
-+</LinearLayout>
++    </LinearLayout>
++</ScrollView>
 diff --git a/app/src/main/res/layout/cast_expanded_controller_activity.xml b/app/src/main/res/layout/cast_expanded_controller_activity.xml
 new file mode 100644
-index 0000000..9fb2d7a
+index 0000000..4af761f
 --- /dev/null
 +++ b/app/src/main/res/layout/cast_expanded_controller_activity.xml
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,527 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -8570,6 +9192,17 @@ index 0000000..9fb2d7a
 +                android:contentDescription="@string/cast_attenuation_des"
 +                android:max="100" />
 +
++            <TextView
++                android:id="@+id/cast_attenuation_level"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_below="@id/cast_attenuation_seek"
++                android:layout_alignParentEnd="true"
++                android:alpha="0.7"
++                android:textColor="@color/cast_expanded_controller_text_color"
++                android:textSize="12sp"
++                tools:text="50%" />
++
 +        </RelativeLayout>
 +    </RelativeLayout>
 +
@@ -8962,10 +9595,10 @@ index 06ec055..a785ffb 100644
                              android:nextFocusDown="@id/player_tracks_btt"
 diff --git a/app/src/main/res/layout/view_remote_bar.xml b/app/src/main/res/layout/view_remote_bar.xml
 new file mode 100644
-index 0000000..9871903
+index 0000000..867b7aa
 --- /dev/null
 +++ b/app/src/main/res/layout/view_remote_bar.xml
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,121 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
 +  The one bar for both protocols. It reads a RemoteSnapshot from RemoteHub, so it does not know or
@@ -9040,6 +9673,15 @@ index 0000000..9871903
 +            android:contentDescription="@string/remote_play_pause"
 +            android:src="@drawable/ic_baseline_play_arrow_24"
 +            app:tint="?attr/textColor" />
++
++        <ImageButton
++            android:id="@+id/remote_bar_stop"
++            android:layout_width="40dp"
++            android:layout_height="40dp"
++            android:background="?android:attr/selectableItemBackgroundBorderless"
++            android:contentDescription="@string/remote_stop"
++            android:src="@drawable/baseline_stop_24"
++            app:tint="?attr/textColor" />
 +    </LinearLayout>
 +
 +    <LinearLayout
@@ -9079,10 +9721,10 @@ index 0000000..9871903
 +    </LinearLayout>
 +</LinearLayout>
 diff --git a/app/src/main/res/values-b+ar/strings.xml b/app/src/main/res/values-b+ar/strings.xml
-index ce0fe89..fced462 100644
+index ce0fe89..3cab66f 100644
 --- a/app/src/main/res/values-b+ar/strings.xml
 +++ b/app/src/main/res/values-b+ar/strings.xml
-@@ -770,4 +770,74 @@
+@@ -770,4 +770,80 @@
      <string name="player_orientation_pin_episode">هذه الحلقة فقط</string>
      <string name="player_orientation_pin_series">كل حلقات هذا المسلسل</string>
      <string name="player_orientation_pin_clear">إزالة التثبيت</string>
@@ -9125,6 +9767,8 @@ index ce0fe89..fced462 100644
 +    <string name="cast_output_dlna">DLNA</string>
 +    <string name="cast_output_disconnect">اقفل الاتصال بالتلفزيون</string>
 +    <string name="cast_disconnected">تم قطع الاتصال بالتلفزيون.</string>
++    <string name="cast_disconnect_failed">التلفزيون مااتفصلش.</string>
++    <string name="cast_unavailable">Chromecast مش متاح على الجهاز ده.</string>
 +    <string name="cast_connect_failed">مش قادر يتصل بالتلفزيون.</string>
 +    <string name="cast_nothing_to_cast">مفيش حاجة تتبث من الصفحة دي لسه.</string>
 +    <string name="remote_bar_open">افتح الريموت</string>
@@ -9141,6 +9785,8 @@ index ce0fe89..fced462 100644
 +    <string name="remote_preparing">بيجهّز…</string>
 +    <string name="remote_prepare_failed">مش قادر يجهّز الحلقة دي.</string>
 +    <string name="remote_volume_unknown">الصوت غير معروف</string>
++    <string name="remote_volume_refused">التلفزيون ماخدش تغيير الصوت.</string>
++    <string name="remote_volume_floor">التلفزيون مش بينزل أقل من كده.</string>
 +    <string name="remote_unknown_time">--:--</string>
 +    <string name="remote_unknown_media">لا شيء يعمل</string>
 +    <string name="remote_level_percent">%1$d%%</string>
@@ -9154,6 +9800,8 @@ index ce0fe89..fced462 100644
 +    <string name="dlna_nothing_found">مفيش حاجة ردّت. لازم التلفزيون يكون على نفس الشبكة ويسمح بالبحث.</string>
 +    <string name="dlna_connecting">بيبعت للتلفزيون…</string>
 +    <string name="dlna_cast_failed">التلفزيون رفض الرابط.</string>
++    <string name="dlna_link_not_castable">الرابط ده مش ينفع يتبعت للتلفزيون. DLNA محتاج شبكة واي فاي التلفزيون يوصلها، ورابط http.</string>
++    <string name="dlna_switch_failed">التلفزيون قبل الحلقة بس مابدهاش تشغيل.</string>
 +    <string name="dlna_casting_to">بيبث على %1$s</string>
 +    <string name="dlna_device_tv">%1$s · تلفزيون</string>
  </resources>
@@ -9171,10 +9819,10 @@ index bf1566c..4769ad0 100644
  
      <string name="legal_notice_text">Any legal issues regarding the content on this application
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 8976293..dc37ac6 100644
+index 8976293..925b36e 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -818,4 +818,74 @@
+@@ -818,4 +818,80 @@
      <string name="player_orientation_pin_episode">This episode only</string>
      <string name="player_orientation_pin_series">All episodes of this series</string>
      <string name="player_orientation_pin_clear">Remove pin</string>
@@ -9217,6 +9865,8 @@ index 8976293..dc37ac6 100644
 +    <string name="cast_output_dlna">DLNA</string>
 +    <string name="cast_output_disconnect">Disconnect from the TV</string>
 +    <string name="cast_disconnected">Disconnected from the TV.</string>
++    <string name="cast_disconnect_failed">The TV did not disconnect.</string>
++    <string name="cast_unavailable">Chromecast is not available on this device.</string>
 +    <string name="cast_connect_failed">Could not connect to the TV.</string>
 +    <string name="cast_nothing_to_cast">Nothing to cast on this page yet.</string>
 +    <string name="remote_bar_open">Open the remote</string>
@@ -9233,6 +9883,8 @@ index 8976293..dc37ac6 100644
 +    <string name="remote_preparing">Preparing…</string>
 +    <string name="remote_prepare_failed">Could not prepare that episode.</string>
 +    <string name="remote_volume_unknown">Volume unknown</string>
++    <string name="remote_volume_refused">The TV did not take the volume change.</string>
++    <string name="remote_volume_floor">The TV will not go quieter than this.</string>
 +    <string name="remote_unknown_time">--:--</string>
 +    <string name="remote_unknown_media">Nothing playing</string>
 +    <string name="remote_level_percent">%1$d%%</string>
@@ -9246,6 +9898,8 @@ index 8976293..dc37ac6 100644
 +    <string name="dlna_nothing_found">Nothing answered. The television has to be on the same network and allow discovery.</string>
 +    <string name="dlna_connecting">Sending it to the television…</string>
 +    <string name="dlna_cast_failed">The television refused the link.</string>
++    <string name="dlna_link_not_castable">This link cannot be sent to the TV. DLNA needs a Wi-Fi network the TV can reach, and an http link.</string>
++    <string name="dlna_switch_failed">The TV accepted the episode but did not start playing it.</string>
 +    <string name="dlna_casting_to">Casting to %1$s</string>
 +    <string name="dlna_device_tv">%1$s · TV</string>
  </resources>
