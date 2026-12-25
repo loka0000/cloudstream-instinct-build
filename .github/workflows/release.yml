@@ -94,16 +94,28 @@ jobs:
               pair_id = struct.unpack("<I", data[off + 8:off + 12])[0]
               value = data[off + 12:off + 8 + length]
               if pair_id in (0x7109871A, 0xF05368C0):
-                  p = 4
-                  p += 4 + struct.unpack("<I", value[p:p + 4])[0]
+                  p = 0
+                  signers_len = struct.unpack("<I", value[p:p + 4])[0]
                   p += 4
-                  p += 4 + struct.unpack("<I", value[p:p + 4])[0]
-                  digests = struct.unpack("<I", value[p:p + 4])[0]
-                  p += 4 + digests
-                  p += 4
-                  cert_len = struct.unpack("<I", value[p:p + 4])[0]
-                  p += 4
-                  cert = value[p:p + cert_len]
+                  s_end = p + signers_len
+                  while p < s_end and cert is None:
+                      slen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4
+                      sdata_end = p + slen
+                      p += 4
+                      dlen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4 + dlen
+                      clen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4
+                      c_end = p + clen
+                      while p < c_end:
+                          ln = struct.unpack("<I", value[p:p + 4])[0]
+                          p += 4
+                          der = value[p:p + ln]
+                          p += ln
+                          if cert is None:
+                              cert = der
+                      p = sdata_end
                   break
               off += 8 + length
           if cert is None:
