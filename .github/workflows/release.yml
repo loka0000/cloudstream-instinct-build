@@ -41,7 +41,22 @@ jobs:
           SIGNING_KEY_ALIAS: cloudstream-instinct
           SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: ./gradlew assembleStableRelease --stacktrace --no-daemon
+        run: |
+          set +e
+          ./gradlew assembleStableRelease --stacktrace --no-daemon > /tmp/build.log 2>&1
+          code=$?
+          echo "gradle exit code: $code"
+          {
+            echo "### Release build: exit $code"
+            echo '```'
+            grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
+            echo '```'
+            echo '### Tail'
+            echo '```'
+            tail -n 30 /tmp/build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
 
       - name: Show and check the APK signature
         run: |
