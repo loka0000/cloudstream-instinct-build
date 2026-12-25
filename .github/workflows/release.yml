@@ -15,7 +15,7 @@ jobs:
 
       - name: Apply the working tree patch
         run: |
-          git apply --binary --verbose item15-r2.patch
+          git apply --binary --verbose latest.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Set up JDK 17
