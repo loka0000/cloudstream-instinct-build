@@ -1,8 +1,17 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c714368..910bc44 100644
+index c714368..1609923 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -109,6 +109,12 @@ android {
+@@ -65,6 +65,8 @@ android {
+     @Suppress("UnstableApiUsage")
+     testOptions {
+         unitTests.isReturnDefaultValues = true
++        // The screenshot test inflates real layouts, so the resources have to be there.
++        unitTests.isIncludeAndroidResources = true
+     }
+ 
+     // Looks like google likes to add metadata only they can read https://gitlab.com/IzzyOnDroid/repo/-/work_items/491
+@@ -109,6 +111,12 @@ android {
          versionCode = libs.versions.versionCode.get().toInt()
          versionName = libs.versions.versionName.get()
  
@@ -15,7 +24,7 @@ index c714368..910bc44 100644
          manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
  
          // Reads local.properties
-@@ -166,6 +172,11 @@ android {
+@@ -166,6 +174,11 @@ android {
      productFlavors {
          create("stable") {
              dimension = "state"
@@ -27,7 +36,16 @@ index c714368..910bc44 100644
          }
          create("prerelease") {
              dimension = "state"
-@@ -254,10 +265,15 @@ dependencies {
+@@ -217,6 +230,8 @@ android {
+ dependencies {
+     // Testing
+     testImplementation(libs.junit)
++    // Renders the tracking screens off the phone, so he can see them before any release.
++    testImplementation("org.robolectric:robolectric:4.14.1")
+     testImplementation(libs.json)
+     androidTestImplementation(libs.core)
+     androidTestImplementation(libs.espresso.core)
+@@ -254,10 +269,15 @@ dependencies {
      // Anime-db for filler
      implementation(libs.anime.db)
  
@@ -43,7 +61,7 @@ index c714368..910bc44 100644
  
      // UI Stuff
      implementation(libs.shimmer) // Shimmering Effect (Loading Skeleton)
-@@ -273,6 +289,13 @@ dependencies {
+@@ -273,6 +293,13 @@ dependencies {
      implementation(libs.ksoup) // HTML Parser
      implementation(libs.rhino) // Run JavaScript
      implementation(libs.safefile) // To Prevent the URI File Fu*kery
@@ -5156,7 +5174,7 @@ index e73a8c7..e5989c9 100644
                          (viewpager.getChildAt(0) as RecyclerView).apply {
                              tag = "tv_no_focus_tag"
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt
-index 730e688..d5e4925 100644
+index 730e688..b260065 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/player/CS3IPlayer.kt
 @@ -6,9 +6,13 @@ import android.annotation.SuppressLint
@@ -5307,13 +5325,13 @@ index 730e688..d5e4925 100644
 +            val watchedGate = PlaybackWatchedGate()
 +            val watchedThreshold = context.watchedPercentage()
 +            var completed = false
-+            fun sampleWatchedProgress() {
++            fun sampleWatchedProgress(reachedEnd: Boolean = false) {
 +                if (completed || watchedPlayer !== exoPlayer || watchedPlayer.isCurrentMediaItemLive ||
 +                    watchedPlayer.isPlayingAd
 +                ) return
 +                val position = watchedPlayer.contentPosition
 +                val duration = watchedPlayer.contentDuration
-+                if (watchedGate.sample(position, duration, watchedThreshold)) {
++                if (watchedGate.sample(position, duration, watchedThreshold, reachedEnd)) {
 +                    completed = true
 +                    event(PlaybackWatchedEvent(position, duration))
 +                }
@@ -5339,7 +5357,17 @@ index 730e688..d5e4925 100644
                  override fun onTracksChanged(tracks: Tracks) {
                      safe {
                          val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
-@@ -1576,6 +1670,8 @@ class CS3IPlayer : IPlayer {
+@@ -1551,6 +1645,9 @@ class CS3IPlayer : IPlayer {
+                 // fixme: Use onPlaybackStateChanged(int) and onPlayWhenReadyChanged(boolean, int) instead.
+                 @Suppress("OVERRIDE_DEPRECATION")
+                 override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) {
++                    // The poll stops as soon as playback does, so the end of the file is sampled
++                    // here. An episode resumed at or past the watched point only finishes now.
++                    if (playbackState == Player.STATE_ENDED) sampleWatchedProgress(reachedEnd = true)
+                     exoPlayer?.let { exo ->
+                         event(
+                             StatusEvent(
+@@ -1576,6 +1673,8 @@ class CS3IPlayer : IPlayer {
  
  
                      if (playWhenReady) {
@@ -5348,7 +5376,7 @@ index 730e688..d5e4925 100644
                          when (playbackState) {
                              Player.STATE_READY -> {
  
-@@ -1647,7 +1743,9 @@ class CS3IPlayer : IPlayer {
+@@ -1647,7 +1746,9 @@ class CS3IPlayer : IPlayer {
  
                  override fun onIsPlayingChanged(isPlaying: Boolean) {
                      super.onIsPlayingChanged(isPlaying)
@@ -5358,7 +5386,7 @@ index 730e688..d5e4925 100644
                          event(RequestAudioFocusEvent())
                          onRenderFirst()
                      }
-@@ -1661,6 +1759,7 @@ class CS3IPlayer : IPlayer {
+@@ -1661,6 +1762,7 @@ class CS3IPlayer : IPlayer {
                          }
  
                          Player.STATE_ENDED -> {
@@ -6446,7 +6474,7 @@ index 9662275..cdd9589 100644
          if (isLayout(TV or EMULATOR)) return
          // Skip zero-size events emitted when the player transitions to STATE_IDLE,
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/player/GeneratorPlayer.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/player/GeneratorPlayer.kt
-index be84b89..ef7c3dc 100644
+index be84b89..98f4dfe 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/player/GeneratorPlayer.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/player/GeneratorPlayer.kt
 @@ -9,9 +9,11 @@ import android.content.Intent
@@ -6842,7 +6870,7 @@ index be84b89..ef7c3dc 100644
              releasePlayer()
              viewModel.loadLinksPrev()
          }
-@@ -1724,21 +1952,80 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -1724,21 +1952,89 @@ class GeneratorPlayer : FullScreenPlayer() {
      }
  
      override fun onDestroy() {
@@ -6861,21 +6889,30 @@ index be84b89..ef7c3dc 100644
 +        val meta = currentMeta
 +        val id = when (meta) {
 +            is ResultEpisode -> {
-+                if (meta.tvType.isLiveStream() || meta.tvType == TvType.NSFW) return
++                if (meta.tvType.isLiveStream()) return
 +                meta.id
 +            }
 +            is ExtractorUri -> {
-+                if (meta.tvType?.isLiveStream() == true || meta.tvType == TvType.NSFW) return
++                if (meta.tvType?.isLiveStream() == true) return
 +                meta.id?.takeIf { meta.parentId != null } ?: return
 +            }
 +            else -> return
++        }
++        // An NSFW episode keeps its position and its resume state out of the app's history, the
++        // same way the position callback above leaves it alone, but finishing it is still
++        // finishing it: the tick and the finished download's deletion happen, as they do when he
++        // marks one watched by hand. The two paths now agree.
++        val nsfw = when (meta) {
++            is ResultEpisode -> meta.tvType == TvType.NSFW
++            is ExtractorUri -> meta.tvType == TvType.NSFW
++            else -> false
 +        }
 +        watchedHandled = true
 +        if (DataStoreHelper.getVideoWatchState(id) != VideoWatchState.Watched) {
 +            // Playback owns cleanup: the download may still be open in Media3.
 +            DataStoreHelper.setVideoWatchState(id, VideoWatchState.Watched, deleteSocialFile = false)
 +        }
-+        DataStoreHelper.setViewPosAndResume(id, position, duration, meta, nextMeta, true)
++        if (!nsfw) DataStoreHelper.setViewPosAndResume(id, position, duration, meta, nextMeta, true)
 +
 +        val ctx = context?.applicationContext ?: return
 +        val offline = currentSelectedLink?.second
@@ -6924,7 +6961,7 @@ index be84b89..ef7c3dc 100644
          if (!hasRequestedStamps) {
              hasRequestedStamps = true
              val fetchStamps = context?.let { ctx ->
-@@ -1753,13 +2040,14 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -1753,13 +2049,15 @@ class GeneratorPlayer : FullScreenPlayer() {
          }
  
          val percentage = position * 100L / duration
@@ -6936,12 +6973,13 @@ index be84b89..ef7c3dc 100644
              currentMeta,
 -            nextMeta
 +            nextMeta,
-+            playbackConfirmedWatched = watchedHandled ||
-+                    DataStoreHelper.getVideoWatchState(viewModel.state.generatorState?.id) == VideoWatchState.Watched,
++            // Only a crossing in this session confirms it. Passing the stored watched state here
++            // made a replayed episode push Continue Watching on from its first second.
++            playbackConfirmedWatched = watchedHandled,
          )
  
          var isOpVisible = false
-@@ -2044,9 +2332,49 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2044,9 +2342,49 @@ class GeneratorPlayer : FullScreenPlayer() {
              audioCodec
          ).filter { !it.isNullOrBlank() }.joinToString(" • ")
  
@@ -6993,7 +7031,7 @@ index be84b89..ef7c3dc 100644
          }
      }
  
-@@ -2156,6 +2484,9 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2156,6 +2494,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                      { episodeClick ->
                          if (episodeClick.action == ACTION_CLICK_DEFAULT) {
                              isNextEpisode = false
@@ -7003,7 +7041,7 @@ index be84b89..ef7c3dc 100644
                              releasePlayer()
                              playerEpisodeOverlay.isGone = true
                              episodeClick.position?.let { viewModel.loadThisEpisode(it) }
-@@ -2222,6 +2553,7 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2222,6 +2563,7 @@ class GeneratorPlayer : FullScreenPlayer() {
      @MainThread
      fun releasePlayer() {
          player.release()
@@ -7011,7 +7049,7 @@ index be84b89..ef7c3dc 100644
          currentSelectedSubtitles = null
          currentSelectedLink = null
          isPlayerActive.set(false)
-@@ -2234,6 +2566,7 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2234,6 +2576,7 @@ class GeneratorPlayer : FullScreenPlayer() {
      fun exitPlayer() {
          playerHostView?.exitFullscreen()
          player.release()
@@ -7019,7 +7057,7 @@ index be84b89..ef7c3dc 100644
          activity?.popCurrentPage()
      }
  
-@@ -2255,6 +2588,9 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2255,6 +2598,9 @@ class GeneratorPlayer : FullScreenPlayer() {
  
          super.onBindingCreated(binding, savedInstanceState)
  
@@ -7029,7 +7067,7 @@ index be84b89..ef7c3dc 100644
          // Avoid showing no links found
          if (generator == null || index == null) {
              exitPlayer()
-@@ -2335,6 +2671,7 @@ class GeneratorPlayer : FullScreenPlayer() {
+@@ -2335,6 +2681,7 @@ class GeneratorPlayer : FullScreenPlayer() {
          observe(viewModel.currentSubtitles) { (subtitles, instance) ->
              if (instance != viewModel.state.instance) return@observe // Outdated observe
              player.setActiveSubtitles(subtitles)
@@ -7057,29 +7095,67 @@ index 0342372..b2a0537 100644
      val error: Throwable,
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGate.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGate.kt
 new file mode 100644
-index 0000000..ed35002
+index 0000000..541d353
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGate.kt
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,59 @@
 +package com.lagradost.cloudstream3.ui.player
 +
-+/** A completion belongs to forward playback, not a resume position or a seek. */
++/**
++ * A completion belongs to forward playback, not a resume position or a seek.
++ *
++ * A session counts in either of two ways:
++ *  - it started below the watched point and crossed it while playing forward;
++ *  - it started at or past the watched point, which is where an episode he left near the end sits,
++ *    and played through to the end of the file. Without this the position is above the point for
++ *    the whole session, nothing ever crosses, and an episode watched to the end stays unwatched.
++ *
++ * A seek never counts: the caller reports a discontinuity, and the first position after it is a
++ * fresh start rather than a forward step.
++ */
 +internal class PlaybackWatchedGate {
 +    private var previousPosition: Long? = null
++    private var startPosition: Long? = null
 +    private var emitted = false
 +
 +    fun discontinuity() {
 +        previousPosition = null
 +    }
 +
-+    fun sample(position: Long, duration: Long, threshold: Int): Boolean {
++    /**
++     * @param reachedEnd the player says playback ran out, so this position is the end of the file
++     * even when the last poll landed a moment before it.
++     */
++    fun sample(
++        position: Long,
++        duration: Long,
++        threshold: Int,
++        reachedEnd: Boolean = false,
++    ): Boolean {
 +        if (emitted || duration <= 0L || position < 0L) return false
 +        val previous = previousPosition
 +        previousPosition = position
++        val start = startPosition ?: position.also { startPosition = it }
 +        val watchedAt = (duration * threshold.coerceIn(1, 100) + 99) / 100
++        val atEnd = reachedEnd || position.isEndOf(duration)
++
++        // Resumed at or past the point: the only thing that can still finish it is the end.
++        if (atEnd && start >= watchedAt && position >= watchedAt) {
++            emitted = true
++            return true
++        }
 +        if (previous == null || previous >= watchedAt || position < watchedAt || position <= previous) return false
 +        emitted = true
 +        return true
++    }
++
++    private fun Long.isEndOf(duration: Long): Boolean {
++        val slack = minOf(END_TOLERANCE_MS, duration / 100)
++        return this >= duration - slack
++    }
++
++    private companion object {
++        const val END_TOLERANCE_MS = 500L
 +    }
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/player/PlayerView.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/player/PlayerView.kt
@@ -10085,15 +10161,20 @@ index 0000000..62bf8ea
 +}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/result/GoldBar.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/result/GoldBar.kt
 new file mode 100755
-index 0000000..3382cf8
+index 0000000..566d05c
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/result/GoldBar.kt
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,525 @@
 +package com.lagradost.cloudstream3.ui.result
 +
 +import android.content.Context
 +import com.lagradost.cloudstream3.R
 +import com.lagradost.cloudstream3.app
++import com.lagradost.cloudstream3.ui.tracking.TrackHit
++import com.lagradost.cloudstream3.ui.tracking.TrackLink
++import com.lagradost.cloudstream3.ui.tracking.TrackSource
++import com.lagradost.cloudstream3.ui.tracking.TrackingSheetViews
++import com.lagradost.cloudstream3.ui.tracking.TrackingSources
 +import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.withContext
@@ -10251,6 +10332,63 @@ index 0000000..3382cf8
 +            }
 +        }
 +        return GoldBox(part.entry.id, parts.joinToString(" · "), finished = finished)
++    }
++
++    /**
++     * The bar for a series he linked in the tracking sheet. The entry he picked is read by its own
++     * id on its own site, so nothing here is guessed from the title, and a site that answers with
++     * no seasons leaves the bar empty instead of quietly asking another site.
++     */
++    suspend fun boxesForLink(context: Context, link: TrackLink, hidden: Set<Int>): List<GoldBox> {
++        val detail = try {
++            TrackingSources.detail(TrackHit(link.source, link.id, link.title))
++        } catch (t: Throwable) {
++            return emptyList()
++        }
++        if (detail.seasons.isEmpty()) return emptyList()
++
++        val now = System.currentTimeMillis()
++        val ordered = TrackingSheetViews.ordered(detail.seasons, now)
++        val nextKey = ordered.firstOrNull { (it.nextAirAt ?: 0L) > now }?.key
++        return ordered.filter { it.key !in hidden }.map { season ->
++            val parts = mutableListOf<String>()
++            parts += if (season.part) context.getString(R.string.gold_part_prefix, season.number)
++            else context.getString(R.string.gold_season_prefix, season.number)
++            val total = season.total
++            val released = season.released
++            when {
++                total != null && released != null ->
++                    parts += context.getString(R.string.gold_count, released, total)
++                total != null -> parts += context.getString(R.string.tracking_episode_count, total)
++            }
++            val nextAir = season.nextAirAt?.takeIf { it > now }
++            val starts = season.startsAt?.takeIf { it > now }
++            when {
++                season.finished -> parts += context.getString(R.string.gold_finished)
++                nextAir != null -> {
++                    if (season.nextEpisode != null && total != null) {
++                        parts += context.getString(
++                            R.string.gold_episode_of,
++                            season.nextEpisode,
++                            total
++                        )
++                    }
++                    parts += TrackingSheetViews.dateOf(nextAir)
++                    TrackingSheetViews.countdown(context, nextAir, now)?.let { parts += it }
++                }
++                starts != null -> {
++                    parts += context.getString(R.string.gold_starts, TrackingSheetViews.dateOf(starts))
++                    TrackingSheetViews.countdown(context, starts, now)?.let { parts += it }
++                }
++            }
++            GoldBox(
++                key = season.key,
++                text = parts.joinToString(" · "),
++                next = season.key == nextKey,
++                finished = season.finished,
++                tmdb = link.source == TrackSource.TMDB,
++            )
++        }
 +    }
 +
 +    /**
@@ -10553,7 +10691,7 @@ index 0000000..3382cf8
 +    @SerialName("air_date") val airDate: String? = null,
 +)
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
-index 38b24b2..a0e7029 100644
+index 38b24b2..f229425 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultFragmentPhone.kt
 @@ -2,8 +2,11 @@ package com.lagradost.cloudstream3.ui.result
@@ -10603,9 +10741,11 @@ index 38b24b2..a0e7029 100644
  import com.google.android.material.bottomsheet.BottomSheetDialog
  import com.google.android.material.button.MaterialButton
  import com.lagradost.cloudstream3.APIHolder
-@@ -52,6 +69,9 @@ import com.lagradost.cloudstream3.mvvm.logError
+@@ -51,7 +68,11 @@ import com.lagradost.cloudstream3.mvvm.launchSafe
+ import com.lagradost.cloudstream3.mvvm.logError
  import com.lagradost.cloudstream3.mvvm.observe
  import com.lagradost.cloudstream3.mvvm.observeNullable
++import com.lagradost.cloudstream3.ui.tracking.TrackingSheet
  import com.lagradost.cloudstream3.mvvm.safe
 +import com.lagradost.cloudstream3.remote.RemoteHub
 +import com.lagradost.cloudstream3.remote.RemoteSnapshot
@@ -10613,7 +10753,7 @@ index 38b24b2..a0e7029 100644
  import com.lagradost.cloudstream3.services.SubscriptionWorkManager
  import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.APP_STRING_SHARE
  import com.lagradost.cloudstream3.ui.BaseFragment
-@@ -76,6 +96,7 @@ import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
+@@ -76,6 +97,7 @@ import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
  import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
  import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
  import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
@@ -10621,7 +10761,7 @@ index 38b24b2..a0e7029 100644
  import com.lagradost.cloudstream3.utils.AppContextUtils.openBrowser
  import com.lagradost.cloudstream3.utils.AppContextUtils.updateHasTrailers
  import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.attachBackPressedCallback
-@@ -83,7 +104,9 @@ import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPres
+@@ -83,7 +105,9 @@ import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPres
  import com.lagradost.cloudstream3.utils.BatteryOptimizationChecker.openBatteryOptimizationSettings
  import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
  import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -10631,7 +10771,7 @@ index 38b24b2..a0e7029 100644
  import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
  import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialogInstant
  import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
-@@ -107,6 +130,16 @@ import com.lagradost.cloudstream3.utils.txt
+@@ -107,6 +131,16 @@ import com.lagradost.cloudstream3.utils.txt
  import java.net.URLEncoder
  import java.util.concurrent.ConcurrentLinkedDeque
  import kotlin.math.roundToInt
@@ -10648,7 +10788,7 @@ index 38b24b2..a0e7029 100644
  
  open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
      BindingCreator.Inflate(FragmentResultSwipeBinding::inflate)
-@@ -188,6 +221,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -188,6 +222,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
      protected lateinit var syncModel: SyncViewModel
  
      protected var resultBinding: FragmentResultBinding? = null
@@ -10667,7 +10807,7 @@ index 38b24b2..a0e7029 100644
      protected var recommendationBinding: ResultRecommendationsBinding? = null
      protected var syncBinding: ResultSyncBinding? = null
  
-@@ -330,6 +375,334 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -330,6 +376,348 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          loadTrailer()
      }
  
@@ -10694,6 +10834,20 @@ index 38b24b2..a0e7029 100644
 +     * all of them, and one save. The series he picks is saved as followed and opened, so the page
 +     * he lands on is the one the release bar will read.
 +     */
++    /** «التتبع»: the sheet that searches the information sites and links the entry he picks. */
++    private fun showTrackingSheet() {
++        if (!FeatureFlags.isOn(FeatureFlags.TRACKING)) return
++        val ctx = context ?: return
++        TrackingSheet(
++            context = ctx,
++            initialQuery = viewModel.currentSeriesName(),
++            onLink = { hit ->
++                viewModel.saveTrackingLink(hit)
++                viewModel.loadGoldBar(ctx)
++            },
++        ).show()
++    }
++
 +    private fun showFollowPicker() {
 +        val title = (viewModel.page.value as? Resource.Success)?.value?.title
 +        FollowSitePicker(
@@ -11002,7 +11156,7 @@ index 38b24b2..a0e7029 100644
      override fun onDestroyView() {
          PanelsChildGestureRegionObserver.Provider.get().let { obs ->
              resultBinding?.resultCastItems?.let {
-@@ -340,6 +713,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -340,6 +728,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          }
  
          updateUIEvent -= ::updateUI
@@ -11018,7 +11172,7 @@ index 38b24b2..a0e7029 100644
          playerHostView?.release()
          playerBinding = null
          resultBinding?.resultScroll?.setOnClickListener(null)
-@@ -551,6 +933,14 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -551,6 +948,14 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                  resultSortButton.setText(it)
              }
  
@@ -11033,7 +11187,7 @@ index 38b24b2..a0e7029 100644
              observe(viewModel.sortSelections) { sort ->
                  resultBinding?.resultSortButton?.setOnClickListener { view ->
                      view?.context?.let { ctx ->
-@@ -619,27 +1009,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -619,27 +1024,41 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                      }
                  })
              */
@@ -11053,7 +11207,10 @@ index 38b24b2..a0e7029 100644
 +            }
 +            // Item 16: Settings -> Features can turn the trailer button off again.
 +            resultBinding?.resultTrailerAction?.isVisible = FeatureFlags.isOn(FeatureFlags.TRAILER)
-+            resultBinding?.resultTrackAction?.setOnClickListener { showFollowPicker() }
++            // «التتبع» opens the information sites' sheet, which is a different search from the
++            // extension picker above: nothing in it is playable, it is where the numbers come from.
++            resultBinding?.resultTrackAction?.isVisible = FeatureFlags.isOn(FeatureFlags.TRACKING)
++            resultBinding?.resultTrackAction?.setOnClickListener { showTrackingSheet() }
 +            resultBinding?.resultAddSync?.setOnClickListener { toggleFollowing() }
              resultSubscribe.setOnClickListener {
 +                val following = viewModel.followStatus.value ?: return@setOnClickListener
@@ -11088,7 +11245,7 @@ index 38b24b2..a0e7029 100644
              }
              resultFavorite.setOnClickListener {
                  viewModel.toggleFavoriteStatus(context) { newStatus: Boolean? ->
-@@ -660,25 +1061,87 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -660,25 +1079,87 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                      )
                  }
              }
@@ -11188,7 +11345,7 @@ index 38b24b2..a0e7029 100644
                              }
                              // this shit leaks for some reason
                              //castContext.addCastStateListener { state ->
-@@ -806,6 +1269,42 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -806,6 +1287,44 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
              binding.resultFavorite.setImageResource(drawable)
          }
  
@@ -11197,7 +11354,9 @@ index 38b24b2..a0e7029 100644
 +            resultBinding?.resultAddSync?.isVisible =
 +                FeatureFlags.isOn(FeatureFlags.FOLLOW) && following != null
 +            // The gold bar belongs to a series he follows, and it goes when he stops following.
-+            if (following == true && FeatureFlags.isOn(FeatureFlags.GOLD_BAR)) {
++            // The bar shows for a series he follows, and for one he linked in the tracking sheet
++            // whether or not a streaming site is followed at all; loadGoldBar decides which.
++            if (FeatureFlags.isOn(FeatureFlags.GOLD_BAR)) {
 +                viewModel.loadGoldBar(context)
 +            } else {
 +                viewModel.clearGoldBar()
@@ -11231,7 +11390,7 @@ index 38b24b2..a0e7029 100644
          observeNullable(viewModel.episodes) { episodes ->
              resultBinding?.apply {
                  // no failure?
-@@ -815,7 +1314,20 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -815,7 +1334,20 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                      episodes is Resource.Success && episodes.value.isNotEmpty()
  
                  if (episodes is Resource.Success) {
@@ -11253,7 +11412,7 @@ index 38b24b2..a0e7029 100644
  
                      // Show quality dialog with all sources
                      resultBatchDownloadButton.setOnLongClickListener {
-@@ -975,18 +1487,19 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -975,18 +1507,19 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                          logoView = backgroundPosterWatermarkBadge
                      )
  
@@ -11277,7 +11436,7 @@ index 38b24b2..a0e7029 100644
  
                      resultComingSoon.isVisible = d.comingSoon
                      resultDataHolder.isGone = d.comingSoon
-@@ -1099,6 +1612,36 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -1099,6 +1632,36 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
              }
          }
  
@@ -11314,7 +11473,7 @@ index 38b24b2..a0e7029 100644
          observe(viewModel.trailers) { trailers ->
              setTrailers(trailers.flatMap { it.mirros }) // I don't care about subtitles yet!
          }
-@@ -1284,7 +1827,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -1284,7 +1847,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                          fab.context.getString(R.string.action_add_to_bookmarks),
                          showApply = false,
                          {}) {
@@ -11332,7 +11491,7 @@ index 38b24b2..a0e7029 100644
                      }
                  }
              }
-@@ -1500,3 +2052,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
+@@ -1500,3 +2072,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
          }
      }
  }
@@ -11393,7 +11552,7 @@ index c316fae..f0b2961 100644
  
                      val firstUnwatched =
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
-index 17a698d..91e7d54 100644
+index 17a698d..9b397db 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/result/ResultViewModel2.kt
 @@ -8,9 +8,12 @@ import android.widget.Toast
@@ -11436,7 +11595,17 @@ index 17a698d..91e7d54 100644
  import com.lagradost.cloudstream3.ui.result.EpisodeAdapter.Companion.getPlayerAction
  import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
  import com.lagradost.cloudstream3.utils.AppContextUtils.isConnectedToChromecast
-@@ -138,6 +147,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
+@@ -96,6 +105,9 @@ import com.lagradost.cloudstream3.utils.DataStore.getFolderName
+ import com.lagradost.cloudstream3.utils.DataStore.setKey
+ import com.lagradost.cloudstream3.utils.DataStoreHelper
+ import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
++import com.lagradost.cloudstream3.ui.tracking.TrackHit
++import com.lagradost.cloudstream3.ui.tracking.TrackLink
++import com.lagradost.cloudstream3.ui.tracking.TrackingLinks
+ import com.lagradost.cloudstream3.utils.DataStoreHelper.deleteBookmarkedData
+ import com.lagradost.cloudstream3.utils.DataStoreHelper.getAllBookmarkedData
+ import com.lagradost.cloudstream3.utils.DataStoreHelper.getAllFavorites
+@@ -138,6 +150,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
  import com.lagradost.cloudstream3.utils.newExtractorLink
  import com.lagradost.cloudstream3.utils.txt
  import kotlinx.coroutines.CancellationException
@@ -11444,7 +11613,7 @@ index 17a698d..91e7d54 100644
  import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.Job
  import kotlinx.coroutines.cancelChildren
-@@ -145,6 +155,7 @@ import kotlinx.coroutines.coroutineScope
+@@ -145,6 +158,7 @@ import kotlinx.coroutines.coroutineScope
  import kotlinx.coroutines.isActive
  import kotlinx.coroutines.job
  import kotlinx.coroutines.launch
@@ -11452,7 +11621,7 @@ index 17a698d..91e7d54 100644
  import java.util.concurrent.TimeUnit
  
  /** This starts at 1 */
-@@ -730,6 +741,244 @@ class ResultViewModel2 : ViewModel() {
+@@ -730,6 +744,257 @@ class ResultViewModel2 : ViewModel() {
      private val _watchStatus: MutableLiveData<WatchType> = MutableLiveData(WatchType.NONE)
      val watchStatus: LiveData<WatchType> get() = _watchStatus
  
@@ -11643,6 +11812,10 @@ index 17a698d..91e7d54 100644
 +        val id = currentId ?: return clearGoldBar()
 +        val ctx = context ?: return clearGoldBar()
 +        if (!response.isEpisodeBased()) return clearGoldBar()
++        val link = TrackingLinks.of(id)
++        // A link he made in the tracking sheet carries the summary on its own, even before any
++        // streaming site is followed. Without one the bar stays what it was: for a series he follows.
++        if (link == null && followStatus.value != true) return clearGoldBar()
 +
 +        goldBarJob?.cancel()
 +        goldBarJob = viewModelScope.launchSafe {
@@ -11652,9 +11825,18 @@ index 17a698d..91e7d54 100644
 +                ?.toSet()
 +                ?: emptySet()
 +            _goldBar.postValue(
-+                GoldBarData.boxes(ctx, response.name, response.year, hidden)
++                if (link != null) GoldBarData.boxesForLink(ctx, link, hidden)
++                else GoldBarData.boxes(ctx, response.name, response.year, hidden)
 +            )
 +        }
++    }
++
++    /** The series on screen, so the tracking sheet can search for it by the name he sees. */
++    fun currentSeriesName(): String? = currentResponse?.name
++
++    /** He picked an entry in the tracking sheet: from now on the summary reads from that entry. */
++    fun saveTrackingLink(hit: TrackHit) {
++        TrackingLinks.save(currentId, TrackLink(hit.source, hit.id, hit.title))
 +    }
 +
 +    /**
@@ -11697,7 +11879,7 @@ index 17a698d..91e7d54 100644
      private val _selectPopup: MutableLiveData<SelectPopup?> = MutableLiveData(null)
      val selectPopup: LiveData<SelectPopup?> = _selectPopup
  
-@@ -1152,6 +1401,273 @@ class ResultViewModel2 : ViewModel() {
+@@ -1152,6 +1417,273 @@ class ResultViewModel2 : ViewModel() {
          }
      }
  
@@ -12351,10 +12533,10 @@ index fd99b8d..46681eb 100644
          cardView.isVisible = true
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/settings/SettingsFeatures.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/settings/SettingsFeatures.kt
 new file mode 100644
-index 0000000..0a92aba
+index 0000000..02d4b07
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/settings/SettingsFeatures.kt
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,150 @@
 +package com.lagradost.cloudstream3.ui.settings
 +
 +import android.view.Gravity
@@ -12400,6 +12582,11 @@ index 0000000..0a92aba
 +            FeatureFlags.GOLD_BAR,
 +            R.string.feature_gold_bar,
 +            R.string.feature_gold_bar_summary
++        ),
++        FeatureSwitch(
++            FeatureFlags.TRACKING,
++            R.string.feature_tracking,
++            R.string.feature_tracking_summary
 +        ),
 +        FeatureSwitch(
 +            FeatureFlags.TRAILER,
@@ -12750,6 +12937,1189 @@ index 0000000..87bf2b2
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingModels.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingModels.kt
+new file mode 100644
+index 0000000..3904c7e
+--- /dev/null
++++ b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingModels.kt
+@@ -0,0 +1,98 @@
++package com.lagradost.cloudstream3.ui.tracking
++
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKey
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
++import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
++
++/**
++ * The five places the tracking sheet reads from. They carry information about a series, not
++ * streams: the follow button's picker stays the place where a playable site is chosen.
++ */
++enum class TrackSource(val site: String) {
++    ANILIST("AniList"),
++    SHIKIMORI("Shikimori"),
++    TMDB("TMDB"),
++    MAL("MyAnimeList"),
++    KITSU("Kitsu");
++
++    companion object {
++        fun fromKey(key: String): TrackSource? =
++            entries.firstOrNull { it.name.equals(key, ignoreCase = true) }
++    }
++}
++
++/** One search result: which site it came from, its own id there, and what the row shows. */
++data class TrackHit(
++    val source: TrackSource,
++    val id: String,
++    val title: String,
++    val detail: String = "",
++    val poster: String? = null,
++)
++
++/**
++ * One season or part of a series, in the one shape every site is squeezed into. A field a site
++ * does not publish stays null and the sheet says so, rather than filling it from another site.
++ */
++data class TrackSeason(
++    val key: Int,
++    val number: Int,
++    /** True when the site models the franchise as parts rather than numbered seasons. */
++    val part: Boolean,
++    val title: String? = null,
++    val total: Int? = null,
++    val released: Int? = null,
++    val nextEpisode: Int? = null,
++    val nextAirAt: Long? = null,
++    val firstAirAt: Long? = null,
++    /** When a part that has not started yet is due to start. */
++    val startsAt: Long? = null,
++    val finished: Boolean = false,
++)
++
++/** Everything one site gives for one entry, and what it could not give. */
++data class TrackDetail(
++    val hit: TrackHit,
++    val seasons: List<TrackSeason> = emptyList(),
++    val note: String? = null,
++)
++
++/** A link he made on purpose: this series here is that entry there. */
++data class TrackLink(val source: TrackSource, val id: String, val title: String) {
++    fun encode(): String = "${source.name}|$id|$title"
++
++    companion object {
++        fun decode(text: String?): TrackLink? {
++            val parts = text?.split('|') ?: return null
++            if (parts.size < 3) return null
++            val source = TrackSource.fromKey(parts[0]) ?: return null
++            return TrackLink(source, parts[1], parts.drop(2).joinToString("|"))
++        }
++    }
++}
++
++/**
++ * The link he made, kept per account and per series, so the summary under the poster can be read
++ * from the entry he picked instead of a guess at the title.
++ */
++object TrackingLinks {
++    private const val FOLDER = "tracking_links"
++
++    private fun folder() = "$currentAccount/$FOLDER"
++
++    fun of(seriesId: Int?): TrackLink? {
++        if (seriesId == null) return null
++        return TrackLink.decode(getKey<String>(folder(), seriesId.toString()))
++    }
++
++    fun save(seriesId: Int?, link: TrackLink) {
++        if (seriesId == null) return
++        setKey(folder(), seriesId.toString(), link.encode())
++    }
++
++    fun clear(seriesId: Int?) {
++        if (seriesId == null) return
++        removeKey(folder(), seriesId.toString())
++    }
++}
+diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheet.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheet.kt
+new file mode 100644
+index 0000000..2a2a087
+--- /dev/null
++++ b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheet.kt
+@@ -0,0 +1,168 @@
++package com.lagradost.cloudstream3.ui.tracking
++
++import android.app.Dialog
++import android.content.Context
++import android.view.LayoutInflater
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.Window
++import android.view.inputmethod.EditorInfo
++import com.lagradost.cloudstream3.R
++import com.lagradost.cloudstream3.databinding.DialogTrackingSeriesBinding
++import com.lagradost.cloudstream3.databinding.DialogTrackingSheetBinding
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
++
++/** How long one information site gets before its rows are dropped and it is counted as silent. */
++private const val TRACK_DEADLINE_MS = 20_000L
++
++/**
++ * «التتبع»: the sheet where he looks a series up in the information sites and links it.
++ *
++ * The first screen asks every site at once from the top box, or only the site whose chip is
++ * chosen; every row carries the site it came from. Picking a row reads that entry's seasons and
++ * saves the link, and the seasons come back as one bar each, the next episode's bar first.
++ *
++ * This is not the follow button's picker. That one searches the streaming extensions, so a result
++ * there is something he can play; nothing here is playable, it is where the numbers come from.
++ */
++class TrackingSheet(
++    private val context: Context,
++    private val initialQuery: String?,
++    /** Called with the entry he picked, so the link is saved and the summary reads from it. */
++    private val onLink: (TrackHit) -> Unit,
++) {
++    private val searchBinding = DialogTrackingSheetBinding.inflate(LayoutInflater.from(context))
++    private val seriesBinding = DialogTrackingSeriesBinding.inflate(LayoutInflater.from(context))
++    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
++    private val expanded = mutableSetOf<Int>()
++    private var picked: TrackSource? = null
++    private var job: Job? = null
++
++    private val dialog = Dialog(context).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
++
++    fun show() {
++        searchBinding.trackingSearchInput.setText(initialQuery)
++        TrackingSheetViews.chips(context, searchBinding.trackingSourceChips, picked) { picked = it }
++        searchBinding.trackingSearchButton.setOnClickListener { startSearch() }
++        searchBinding.trackingSearchInput.setOnEditorActionListener { _, actionId, _ ->
++            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
++                startSearch()
++                true
++            } else false
++        }
++        searchBinding.trackingStatus.text = context.getString(R.string.tracking_pick_site)
++        seriesBinding.trackingSeriesChange.setOnClickListener { showSearch() }
++        dialog.setOnDismissListener {
++            job?.cancel()
++            scope.cancel()
++        }
++        dialog.setContentView(searchBinding.root)
++        dialog.show()
++        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
++    }
++
++    private fun showSearch() {
++        dialog.setContentView(searchBinding.root)
++        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
++    }
++
++    /** Asks the chosen sites at once; one silent site costs its own rows and nothing else. */
++    private fun startSearch() {
++        val query = searchBinding.trackingSearchInput.text?.toString()?.trim().orEmpty()
++        if (query.isEmpty()) return
++        val chosen = picked
++        val sources = chosen?.let { listOf(it) }
++            ?: TrackSource.entries.filter { TrackingSources.isAvailable(it) }
++        job?.cancel()
++        TrackingSheetViews.results(context, searchBinding.trackingResults, emptyList()) {}
++        searchBinding.trackingStatus.text =
++            context.getString(R.string.tracking_searching, sources.size)
++        job = scope.launch {
++            val answers = withContext(Dispatchers.IO) {
++                sources.map { source ->
++                    async { source to searchOne(source, query) }
++                }.awaitAll()
++            }
++            val hits = mutableListOf<TrackHit>()
++            var failed = 0
++            answers.forEach { (source, found) ->
++                if (found == null) {
++                    failed++
++                } else {
++                    hits += found
++                }
++            }
++            searchBinding.trackingStatus.text =
++                TrackingSheetViews.status(context, sources.size, hits.size, failed)
++            TrackingSheetViews.results(context, searchBinding.trackingResults, hits) { hit ->
++                open(hit)
++            }
++        }
++    }
++
++    private suspend fun searchOne(source: TrackSource, query: String): List<TrackHit>? =
++        withTimeoutOrNull(TRACK_DEADLINE_MS) {
++            try {
++                TrackingSources.search(source, query)
++            } catch (e: CancellationException) {
++                throw e
++            } catch (t: Throwable) {
++                null
++            }
++        }
++
++    private fun open(hit: TrackHit) {
++        job?.cancel()
++        searchBinding.trackingStatus.text = context.getString(R.string.tracking_loading, hit.source.site)
++        job = scope.launch {
++            val detail = withContext(Dispatchers.IO) {
++                try {
++                    TrackingSources.detail(hit)
++                } catch (e: CancellationException) {
++                    throw e
++                } catch (t: Throwable) {
++                    null
++                }
++            }
++            if (detail == null) {
++                searchBinding.trackingStatus.text =
++                    context.getString(R.string.tracking_detail_failed, hit.source.site)
++                return@launch
++            }
++            onLink(hit)
++            showSeasons(detail)
++        }
++    }
++
++    /** The page after he picks: one bar per season or part, all of them closed. */
++    private fun showSeasons(detail: TrackDetail) {
++        expanded.clear()
++        seriesBinding.trackingSeriesTitle.text = detail.hit.title
++        seriesBinding.trackingSeriesSource.text = context.getString(
++            R.string.tracking_source_line,
++            detail.hit.source.site,
++            detail.hit.detail
++        ).trim(' ', '·')
++        val linked = context.getString(R.string.tracking_linked, detail.hit.source.site)
++        seriesBinding.trackingSeriesNote.text = if (detail.seasons.isEmpty()) {
++            listOfNotNull(
++                context.getString(R.string.tracking_no_seasons, detail.hit.source.site),
++                detail.note
++            ).joinToString("\n")
++        } else {
++            listOfNotNull(linked, detail.note).joinToString("\n")
++        }
++        TrackingSheetViews.seasons(context, seriesBinding.trackingSeasons, detail.seasons, expanded)
++        dialog.setContentView(seriesBinding.root)
++        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
++    }
++}
+diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheetViews.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheetViews.kt
+new file mode 100644
+index 0000000..e54bd8e
+--- /dev/null
++++ b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSheetViews.kt
+@@ -0,0 +1,267 @@
++package com.lagradost.cloudstream3.ui.tracking
++
++import android.content.Context
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Typeface
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.LayoutInflater
++import android.view.View
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.google.android.material.chip.Chip
++import com.google.android.material.chip.ChipDrawable
++import com.google.android.material.chip.ChipGroup
++import com.lagradost.cloudstream3.R
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++import java.util.concurrent.TimeUnit
++
++/**
++ * The parts of the tracking sheet, built in one place so the sheet on the phone and the pictures
++ * taken of it off the phone are the same views and not two drawings of the same idea.
++ *
++ * Nothing here reads the network: it takes what [TrackingSources] returned and lays it out.
++ */
++object TrackingSheetViews {
++
++    /** The sites to choose from, with "all sites" first, which is the default. */
++    fun chips(
++        context: Context,
++        group: ChipGroup,
++        picked: TrackSource?,
++        onPick: (TrackSource?) -> Unit,
++    ) {
++        group.removeAllViews()
++        chip(context, group, context.getString(R.string.tracking_all_sites), picked == null) {
++            onPick(null)
++        }
++        TrackSource.entries.forEach { source ->
++            val available = TrackingSources.isAvailable(source)
++            val label = if (available) source.site
++            else context.getString(R.string.tracking_site_unavailable_chip, source.site)
++            chip(context, group, label, picked == source) { onPick(source) }
++        }
++    }
++
++    private fun chip(
++        context: Context,
++        group: ChipGroup,
++        label: String,
++        checked: Boolean,
++        onClick: () -> Unit,
++    ) {
++        val chip = Chip(context)
++        chip.setChipDrawable(ChipDrawable.createFromAttributes(context, null, 0, R.style.ChipFilled))
++        chip.id = View.generateViewId()
++        chip.text = label
++        chip.isCheckable = true
++        chip.isChecked = checked
++        chip.isClickable = true
++        chip.setOnClickListener { onClick() }
++        group.addView(chip)
++    }
++
++    /** The rows of a search, each carrying the site it came from. */
++    fun results(
++        context: Context,
++        container: LinearLayout,
++        hits: List<TrackHit>,
++        onPick: (TrackHit) -> Unit,
++    ) {
++        container.removeAllViews()
++        val inflater = LayoutInflater.from(context)
++        hits.forEach { hit ->
++            val row = inflater.inflate(R.layout.item_tracking_result, container, false)
++            row.findViewById<TextView>(R.id.tracking_item_title).text = hit.title
++            row.findViewById<TextView>(R.id.tracking_item_detail).text = hit.detail
++            row.findViewById<TextView>(R.id.tracking_item_site).text = hit.source.site
++            row.setOnClickListener { onPick(hit) }
++            container.addView(row)
++        }
++    }
++
++    /** What the line under the search box says while and after a search. */
++    fun status(context: Context, sites: Int, found: Int, failed: Int): String {
++        if (found == 0) {
++            return if (failed == 0) context.getString(R.string.tracking_no_results)
++            else context.getString(R.string.tracking_sites_failed, failed)
++        }
++        val text = context.getString(R.string.tracking_results_count, found)
++        return if (failed == 0) text
++        else "$text · ${context.getString(R.string.tracking_sites_failed, failed)}"
++    }
++
++    /**
++     * The seasons as stacked bars. The one carrying the next episode comes first and is the red
++     * one; the rest keep the order the site gave them. Tapping a bar opens it, tapping again shuts
++     * it, and only that bar changes.
++     */
++    fun seasons(
++        context: Context,
++        container: LinearLayout,
++        seasons: List<TrackSeason>,
++        expanded: MutableSet<Int>,
++        now: Long = System.currentTimeMillis(),
++    ) {
++        fun build() {
++            container.removeAllViews()
++            ordered(seasons, now).forEachIndexed { position, season ->
++                val next = position == 0 && (season.nextAirAt ?: 0L) > now
++                container.addView(
++                    bar(context, season, next, expanded.contains(season.key), now) {
++                        if (!expanded.add(season.key)) expanded.remove(season.key)
++                        build()
++                    }
++                )
++            }
++        }
++        build()
++    }
++
++    /** The next episode's season first, everything else in the site's own order. */
++    fun ordered(seasons: List<TrackSeason>, now: Long): List<TrackSeason> {
++        val next = seasons
++            .filter { (it.nextAirAt ?: 0L) > now }
++            .minByOrNull { it.nextAirAt ?: Long.MAX_VALUE }
++        return if (next == null) seasons.sortedBy { it.number }
++        else listOf(next) + seasons.filter { it.key != next.key }.sortedBy { it.number }
++    }
++
++    private fun bar(
++        context: Context,
++        season: TrackSeason,
++        next: Boolean,
++        open: Boolean,
++        now: Long,
++        onTap: () -> Unit,
++    ): View {
++        val color = if (next) Color.WHITE else textColor(context)
++        val card = LinearLayout(context)
++        card.orientation = LinearLayout.VERTICAL
++        card.setBackgroundResource(if (next) R.drawable.bg_track_bar_next else R.drawable.bg_track_bar)
++        card.setPadding(dp(context, 12), dp(context, 9), dp(context, 12), dp(context, 9))
++        val params = LinearLayout.LayoutParams(
++            LinearLayout.LayoutParams.MATCH_PARENT,
++            LinearLayout.LayoutParams.WRAP_CONTENT
++        )
++        params.bottomMargin = dp(context, 6)
++        card.layoutParams = params
++        card.isClickable = true
++        card.setOnClickListener { onTap() }
++
++        val head = LinearLayout(context)
++        head.orientation = LinearLayout.HORIZONTAL
++        head.gravity = Gravity.CENTER_VERTICAL
++        val title = TextView(context)
++        title.text = labelOf(context, season)
++        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        title.setTypeface(title.typeface, Typeface.BOLD)
++        title.setTextColor(color)
++        if (season.finished) title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
++        head.addView(
++            title,
++            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
++        )
++        val counts = TextView(context)
++        counts.text = countsOf(context, season)
++        counts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
++        counts.setTextColor(color)
++        head.addView(counts)
++        card.addView(head)
++
++        detailOf(context, season, now)?.let { card.addView(line(context, it, color, 12f)) }
++        if (open) {
++            factsOf(context, season, now).forEach { card.addView(line(context, it, color, 12f)) }
++        }
++        return card
++    }
++
++    private fun labelOf(context: Context, season: TrackSeason): String =
++        if (season.part) context.getString(R.string.gold_part_prefix, season.number)
++        else context.getString(R.string.gold_season_prefix, season.number)
++
++    private fun countsOf(context: Context, season: TrackSeason): String {
++        val total = season.total
++        val released = season.released
++        return when {
++            total != null && released != null -> context.getString(R.string.gold_count, released, total)
++            total != null -> context.getString(R.string.tracking_episode_count, total)
++            released != null -> context.getString(R.string.tracking_episodes_released, released)
++            else -> context.getString(R.string.tracking_unknown)
++        }
++    }
++
++    /** The one line a closed bar carries: the next episode, the start date, or that it is done. */
++    private fun detailOf(context: Context, season: TrackSeason, now: Long): String? {
++        val nextAir = season.nextAirAt
++        if (nextAir != null && nextAir > now) {
++            val bits = mutableListOf<String>()
++            val total = season.total
++            val nextEpisode = season.nextEpisode
++            if (nextEpisode != null && total != null) {
++                bits += context.getString(R.string.gold_episode_of, nextEpisode, total)
++            }
++            bits += dateOf(nextAir)
++            countdown(context, nextAir, now)?.let { bits += it }
++            return bits.joinToString(" · ")
++        }
++        val starts = season.startsAt
++        if (starts != null && starts > now) {
++            return context.getString(R.string.gold_starts, dateOf(starts)) +
++                    " · " + countdown(context, starts, now).orEmpty()
++        }
++        if (season.finished) return context.getString(R.string.gold_finished)
++        val released = season.released
++        return if (released != null) context.getString(R.string.tracking_episodes_released, released) else null
++    }
++
++    /** What tapping the bar adds: the dates the site does publish, and which site they came from. */
++    private fun factsOf(context: Context, season: TrackSeason, now: Long): List<String> {
++        val facts = mutableListOf<String>()
++        season.firstAirAt?.let { facts += context.getString(R.string.tracking_first_episode, dateOf(it)) }
++        val total = season.total
++        val released = season.released
++        if (total != null && released != null && total > released) {
++            facts += context.getString(R.string.tracking_remaining, total - released)
++        }
++        if (!season.finished && season.nextAirAt == null && season.startsAt == null) {
++            facts += context.getString(R.string.tracking_no_next_known)
++        }
++        return facts
++    }
++
++    /** Days and hours under a week, whole days after it. */
++    fun countdown(context: Context, target: Long, now: Long): String? {
++        val diff = target - now
++        if (diff <= 0) return null
++        val days = TimeUnit.MILLISECONDS.toDays(diff)
++        val hours = TimeUnit.MILLISECONDS.toHours(diff) - days * 24
++        return if (days >= 7) context.getString(R.string.gold_in_days, days.toInt())
++        else context.getString(R.string.gold_in_days_hours, days.toInt(), hours.toInt())
++    }
++
++    /** Day and date, because a date alone does not say whether it is this Sunday or the next. */
++    fun dateOf(millis: Long): String =
++        SimpleDateFormat("EEEE d MMMM yyyy", Locale("ar")).format(Date(millis))
++
++    private fun line(context: Context, text: String, color: Int, size: Float): TextView {
++        val view = TextView(context)
++        view.text = text
++        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        view.setTextColor(color)
++        view.setPadding(0, dp(context, 2), 0, 0)
++        return view
++    }
++
++    private fun dp(context: Context, value: Int): Int =
++        (value * context.resources.displayMetrics.density).toInt()
++
++    private fun textColor(context: Context): Int {
++        val value = TypedValue()
++        if (!context.theme.resolveAttribute(R.attr.textColor, value, true)) return Color.WHITE
++        return if (value.resourceId != 0) context.resources.getColor(value.resourceId) else value.data
++    }
++}
+diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSources.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSources.kt
+new file mode 100644
+index 0000000..7495df7
+--- /dev/null
++++ b/app/src/main/java/com/lagradost/cloudstream3/ui/tracking/TrackingSources.kt
+@@ -0,0 +1,626 @@
++package com.lagradost.cloudstream3.ui.tracking
++
++import com.lagradost.cloudstream3.BuildConfig
++import com.lagradost.cloudstream3.app
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import org.json.JSONArray
++import org.json.JSONObject
++import java.net.URLEncoder
++import java.util.Calendar
++
++/**
++ * The five information sites, each read with its own public endpoint and its own shape, then
++ * squeezed into [TrackSeason]. Nothing here logs in and nothing about him is sent; every request
++ * is a public catalogue read.
++ *
++ * What each site can give, as of the requests below:
++ *  - AniList: per entry, total episodes, status, start date, the next episode's number and its
++ *    exact airing instant, and the relations that make up a franchise. This is the only one that
++ *    gives an instant rather than a date, so it is the only one that can count hours.
++ *  - Shikimori: the same fields in GraphQL, including nextEpisodeAt and the sequel chain.
++ *  - TMDB: numbered seasons with an episode count and one air date per episode, no times at all.
++ *  - MyAnimeList: episodes, status and dates through the official v2 API, which needs the app's
++ *    client id; without one the site reports itself unavailable instead of guessing.
++ *  - Kitsu: episode count, status, start/end dates, nextRelease and the sequel/prequel links. Its
++ *    per-episode airdates are often empty, so no next-episode instant is claimed from it.
++ */
++object TrackingSources {
++    private const val ANILIST = "https://graphql.anilist.co"
++    private const val SHIKI = "https://shikimori.io/api/graphql"
++    private const val TMDB_API = "https://api.themoviedb.org/3"
++    private const val TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
++    private const val MAL_API = "https://api.myanimelist.net/v2"
++    private const val KITSU = "https://kitsu.app/api/edge"
++
++    /** Shikimori asks for an application name here and bans addresses that pretend to be a browser. */
++    private const val UA = "CloudStream"
++
++    private const val MAX_TMDB_SEASONS = 8
++
++    fun isAvailable(source: TrackSource): Boolean = when (source) {
++        TrackSource.MAL -> BuildConfig.MAL_KEY.isNotBlank() && BuildConfig.MAL_KEY != "null"
++        else -> true
++    }
++
++    suspend fun search(source: TrackSource, query: String): List<TrackHit> =
++        withContext(Dispatchers.IO) {
++            when (source) {
++                TrackSource.ANILIST -> anilistSearch(query)
++                TrackSource.SHIKIMORI -> shikiSearch(query)
++                TrackSource.TMDB -> tmdbSearch(query)
++                TrackSource.MAL -> malSearch(query)
++                TrackSource.KITSU -> kitsuSearch(query)
++            }
++        }
++
++    suspend fun detail(hit: TrackHit): TrackDetail = withContext(Dispatchers.IO) {
++        when (hit.source) {
++            TrackSource.ANILIST -> anilistDetail(hit)
++            TrackSource.SHIKIMORI -> shikiDetail(hit)
++            TrackSource.TMDB -> tmdbDetail(hit)
++            TrackSource.MAL -> malDetail(hit)
++            TrackSource.KITSU -> kitsuDetail(hit)
++        }
++    }
++
++    // ---- small json helpers -----------------------------------------------------------
++
++    private fun JSONObject.str(name: String): String? =
++        if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() && it != "null" }
++
++    private fun JSONObject.num(name: String): Int? = optInt(name, 0).takeIf { it > 0 }
++
++    private fun JSONArray.obj(index: Int): JSONObject? = optJSONObject(index)
++
++    private fun JSONArray.map(block: (JSONObject) -> Unit) {
++        for (i in 0 until length()) obj(i)?.let(block)
++    }
++
++    private fun dateMillis(year: Int?, month: Int?, day: Int?): Long? {
++        val y = year ?: return null
++        if (y <= 0) return null
++        val calendar = Calendar.getInstance()
++        calendar.clear()
++        calendar.set(y, (month ?: 1).coerceAtLeast(1) - 1, (day ?: 1).coerceAtLeast(1))
++        return calendar.timeInMillis
++    }
++
++    private fun isoMillis(text: String?): Long? {
++        if (text.isNullOrBlank()) return null
++        val patterns = listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd")
++        for (pattern in patterns) {
++            try {
++                return java.text.SimpleDateFormat(pattern, java.util.Locale.US).parse(text)?.time
++            } catch (_: Throwable) {
++                // try the next shape
++            }
++        }
++        return null
++    }
++
++    private fun dayMillis(text: String?): Long? {
++        if (text.isNullOrBlank()) return null
++        return try {
++            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(text)?.time
++        } catch (_: Throwable) {
++            null
++        }
++    }
++
++    private fun encode(text: String): String = URLEncoder.encode(text, "UTF-8")
++
++    private fun sortKey(season: TrackSeason): Int =
++        (season.firstAirAt ?: Long.MAX_VALUE).let { if (it == Long.MAX_VALUE) Int.MAX_VALUE else (it / 86_400_000L).toInt() }
++
++    // ---- AniList ----------------------------------------------------------------------
++
++    private val ANILIST_SEARCH = """
++        query (${'$'}search: String) {
++          Page(perPage: 10) {
++            media(search: ${'$'}search, type: ANIME) {
++              id
++              title { romaji english }
++              format
++              episodes
++              seasonYear
++              coverImage { medium }
++            }
++          }
++        }
++    """.trimIndent()
++
++    private val ANILIST_DETAIL = """
++        query (${'$'}id: Int) {
++          Media(id: ${'$'}id, type: ANIME) {
++            id
++            title { romaji english }
++            format
++            episodes
++            status
++            startDate { year month day }
++            nextAiringEpisode { episode airingAt }
++            relations {
++              edges {
++                relationType
++                node {
++                  id
++                  type
++                  episodes
++                  status
++                  format
++                  startDate { year month day }
++                  nextAiringEpisode { episode airingAt }
++                }
++              }
++            }
++          }
++        }
++    """.trimIndent()
++
++    private suspend fun anilistSearch(query: String): List<TrackHit> {
++        val body = app.get(
++            ANILIST,
++            params = mapOf(
++                "query" to ANILIST_SEARCH,
++                "variables" to JSONObject().put("search", query).toString(),
++            ),
++            cacheTime = 0,
++        ).text
++        val media = JSONObject(body).optJSONObject("data")
++            ?.optJSONObject("Page")
++            ?.optJSONArray("media")
++            ?: return emptyList()
++        val hits = mutableListOf<TrackHit>()
++        media.map { entry -> anilistHit(entry)?.let { hits += it } }
++        return hits
++    }
++
++    private fun anilistHit(entry: JSONObject): TrackHit? {
++        val id = entry.optInt("id", 0)
++        if (id == 0) return null
++        val title = entry.optJSONObject("title")
++        val name = title?.str("romaji") ?: title?.str("english") ?: return null
++        val bits = mutableListOf<String>()
++        entry.num("seasonYear")?.let { bits += it.toString() }
++        entry.str("format")?.let { bits += it.lowercase().replace('_', ' ') }
++        entry.num("episodes")?.let { bits += "$it" }
++        return TrackHit(
++            TrackSource.ANILIST,
++            id.toString(),
++            name,
++            bits.joinToString(" · "),
++            entry.optJSONObject("coverImage")?.str("medium"),
++        )
++    }
++
++    private suspend fun anilistDetail(hit: TrackHit): TrackDetail {
++        val id = hit.id.toIntOrNull() ?: return TrackDetail(hit)
++        val body = app.get(
++            ANILIST,
++            params = mapOf(
++                "query" to ANILIST_DETAIL,
++                "variables" to JSONObject().put("id", id).toString(),
++            ),
++            cacheTime = 0,
++        ).text
++        val media = JSONObject(body).optJSONObject("data")?.optJSONObject("Media")
++            ?: return TrackDetail(hit)
++        val chain = mutableListOf<JSONObject>()
++        chain += media
++        media.optJSONObject("relations")?.optJSONArray("edges")?.map { edge ->
++            val kind = edge.str("relationType") ?: return@map
++            if (kind != "SEQUEL" && kind != "PREQUEL" && kind != "PARENT") return@map
++            val node = edge.optJSONObject("node") ?: return@map
++            if ((node.str("type") ?: "ANIME") != "ANIME") return@map
++            if (node.num("episodes") == null) return@map
++            chain += node
++        }
++        val unique = chain.distinctBy { it.optInt("id", 0) }.map { anilistSeason(it, 0) }
++        val ordered = unique.sortedWith(compareBy({ sortKey(it) }, { it.key }))
++        val parts = ordered.size > 1
++        val seasons = ordered.mapIndexed { index, season -> season.copy(number = index + 1, part = parts) }
++        return TrackDetail(hit, seasons)
++    }
++
++    private fun anilistSeason(node: JSONObject, number: Int): TrackSeason {
++        val id = node.optInt("id", 0)
++        val total = node.num("episodes")
++        val status = node.str("status")
++        val next = node.optJSONObject("nextAiringEpisode")
++        val nextEpisode = next?.num("episode")
++        val nextAirAt = next?.optLong("airingAt", 0L)?.takeIf { it > 0 }?.times(1000)
++        val start = node.optJSONObject("startDate")?.let {
++            dateMillis(it.num("year"), it.num("month"), it.num("day"))
++        }
++        val released = when {
++            status == "FINISHED" -> total
++            nextEpisode != null -> (nextEpisode - 1).coerceAtLeast(0)
++            status == "NOT_YET_RELEASED" -> 0
++            else -> null
++        }
++        val finished = status == "FINISHED" ||
++                (total != null && released != null && released >= total && next == null)
++        return TrackSeason(
++            key = if (id != 0) id else -number,
++            number = number,
++            part = false,
++            total = total,
++            released = released,
++            nextEpisode = nextEpisode,
++            nextAirAt = nextAirAt,
++            firstAirAt = start,
++            startsAt = if (status == "NOT_YET_RELEASED") start else null,
++            finished = finished,
++        )
++    }
++
++    // ---- Shikimori --------------------------------------------------------------------
++
++    private val SHIKI_SEARCH = """
++        query (${'$'}search: String) {
++          animes(search: ${'$'}search, limit: 10, censored: true) {
++            id
++            name
++            russian
++            english
++            kind
++            episodes
++            episodesAired
++            status
++            airedOn { date }
++          }
++        }
++    """.trimIndent()
++
++    private val SHIKI_DETAIL = """
++        query (${'$'}ids: String) {
++          animes(ids: ${'$'}ids, limit: 1) {
++            id
++            name
++            russian
++            english
++            kind
++            episodes
++            episodesAired
++            status
++            airedOn { date }
++            nextEpisodeAt
++            related {
++              relationKind
++              anime {
++                id
++                name
++                russian
++                english
++                kind
++                episodes
++                episodesAired
++                status
++                airedOn { date }
++                nextEpisodeAt
++              }
++            }
++          }
++        }
++    """.trimIndent()
++
++    private suspend fun shikiQuery(query: String, variables: JSONObject): String = app.post(
++        SHIKI,
++        data = mapOf("query" to query, "variables" to variables.toString()),
++        headers = mapOf("User-Agent" to UA),
++    ).text
++
++    private suspend fun shikiSearch(query: String): List<TrackHit> {
++        val body = shikiQuery(SHIKI_SEARCH, JSONObject().put("search", query))
++        val animes = JSONObject(body).optJSONObject("data")?.optJSONArray("animes")
++            ?: return emptyList()
++        val hits = mutableListOf<TrackHit>()
++        animes.map { entry -> shikiHit(entry)?.let { hits += it } }
++        return hits
++    }
++
++    private fun shikiHit(entry: JSONObject): TrackHit? {
++        val id = entry.str("id") ?: return null
++        val name = entry.str("name") ?: entry.str("english") ?: entry.str("russian") ?: return null
++        val bits = mutableListOf<String>()
++        entry.optJSONObject("airedOn")?.str("date")?.take(4)?.let { bits += it }
++        entry.str("kind")?.let { bits += it }
++        entry.num("episodes")?.let { bits += "$it" }
++        return TrackHit(TrackSource.SHIKIMORI, id, name, bits.joinToString(" · "))
++    }
++
++    private suspend fun shikiDetail(hit: TrackHit): TrackDetail {
++        val body = shikiQuery(SHIKI_DETAIL, JSONObject().put("ids", hit.id))
++        val anime = JSONObject(body).optJSONObject("data")?.optJSONArray("animes")?.obj(0)
++            ?: return TrackDetail(hit)
++        val chain = mutableListOf<JSONObject>()
++        chain += anime
++        anime.optJSONArray("related")?.map { related ->
++            val kind = related.str("relationKind") ?: return@map
++            if (kind != "sequel" && kind != "prequel") return@map
++            val node = related.optJSONObject("anime") ?: return@map
++            chain += node
++        }
++        val ordered = chain.distinctBy { it.str("id") }
++            .map { shikiSeason(it, 0) }
++            .sortedWith(compareBy({ sortKey(it) }, { it.key }))
++        val parts = ordered.size > 1
++        val seasons = ordered.mapIndexed { index, season -> season.copy(number = index + 1, part = parts) }
++        return TrackDetail(hit, seasons)
++    }
++
++    private fun shikiSeason(node: JSONObject, number: Int): TrackSeason {
++        val id = node.str("id")?.toIntOrNull() ?: 0
++        val total = node.num("episodes")
++        val aired = node.num("episodesAired")
++        val status = node.str("status")
++        val nextAirAt = isoMillis(node.str("nextEpisodeAt"))
++        val start = dayMillis(node.optJSONObject("airedOn")?.str("date"))
++        val released = when {
++            status == "released" -> total ?: aired
++            else -> aired
++        }
++        val finished = status == "released" || (total != null && released != null && released >= total)
++        return TrackSeason(
++            key = if (id != 0) id else -number,
++            number = number,
++            part = false,
++            total = total,
++            released = released,
++            nextEpisode = if (nextAirAt != null && released != null) released + 1 else null,
++            nextAirAt = nextAirAt,
++            firstAirAt = start,
++            startsAt = if (status == "anons") start else null,
++            finished = finished,
++        )
++    }
++
++    // ---- TMDB -------------------------------------------------------------------------
++
++    private suspend fun tmdbGet(path: String): String = app.get(
++        "$TMDB_API$path",
++        cacheTime = 0,
++    ).text
++
++    private suspend fun tmdbSearch(query: String): List<TrackHit> {
++        val body = tmdbGet("/search/tv?api_key=$TMDB_KEY&language=en-US&query=${encode(query)}")
++        val results = JSONObject(body).optJSONArray("results") ?: return emptyList()
++        val hits = mutableListOf<TrackHit>()
++        results.map { entry ->
++            val id = entry.optInt("id", 0)
++            if (id == 0) return@map
++            val name = entry.str("name") ?: return@map
++            val bits = mutableListOf<String>()
++            entry.str("first_air_date")?.take(4)?.takeIf { it.length == 4 }?.let { bits += it }
++            val poster = entry.str("poster_path")?.let { "https://image.tmdb.org/t/p/w185$it" }
++            hits += TrackHit(TrackSource.TMDB, id.toString(), name, bits.joinToString(" · "), poster)
++        }
++        return hits
++    }
++
++    private suspend fun tmdbDetail(hit: TrackHit): TrackDetail {
++        val tvId = hit.id.toIntOrNull() ?: return TrackDetail(hit)
++        val body = tmdbGet("/tv/$tvId?api_key=$TMDB_KEY&language=en-US")
++        val seasonsJson = JSONObject(body).optJSONArray("seasons") ?: return TrackDetail(hit)
++        val now = System.currentTimeMillis()
++        val seasons = mutableListOf<TrackSeason>()
++        var read = 0
++        seasonsJson.map { season ->
++            if (read >= MAX_TMDB_SEASONS) return@map
++            val number = season.optInt("season_number", 0)
++            if (number <= 0) return@map
++            val count = season.optInt("episode_count", 0)
++            if (count <= 0) return@map
++            read++
++            seasons += tmdbSeason(tvId, number, count, now)
++        }
++        val note = if (seasonsJson.length() > seasons.size + 1) {
++            "أول $MAX_TMDB_SEASONS مواسم بس"
++        } else null
++        return TrackDetail(hit, seasons.sortedBy { it.number }, note)
++    }
++
++    private suspend fun tmdbSeason(tvId: Int, number: Int, count: Int, now: Long): TrackSeason {
++        val body = tmdbGet("/tv/$tvId/season/$number?api_key=$TMDB_KEY&language=en-US")
++        val episodes = JSONObject(body).optJSONArray("episodes")
++        val dated = mutableListOf<Pair<Int, Long>>()
++        episodes?.map { episode ->
++            val epNumber = episode.optInt("episode_number", 0)
++            val at = dayMillis(episode.str("air_date")) ?: return@map
++            dated += epNumber to at
++        }
++        val next = dated.filter { it.second > now }.minByOrNull { it.second }
++        return TrackSeason(
++            key = -number,
++            number = number,
++            part = false,
++            total = if (dated.isEmpty()) count else dated.size,
++            released = dated.count { it.second <= now },
++            nextEpisode = next?.first,
++            nextAirAt = next?.second,
++            firstAirAt = dated.minByOrNull { it.second }?.second,
++            finished = dated.isNotEmpty() && dated.all { it.second <= now } && dated.size >= count,
++        )
++    }
++
++    // ---- MyAnimeList ------------------------------------------------------------------
++
++    private suspend fun malGet(path: String): String = app.get(
++        "$MAL_API$path",
++        headers = mapOf("X-MAL-CLIENT-ID" to BuildConfig.MAL_KEY),
++        cacheTime = 0,
++    ).text
++
++    private suspend fun malSearch(query: String): List<TrackHit> {
++        val body = malGet("/anime?q=${encode(query)}&limit=10&fields=id,title,num_episodes,start_date,media_type,main_picture")
++        val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
++        val hits = mutableListOf<TrackHit>()
++        data.map { row ->
++            val node = row.optJSONObject("node") ?: return@map
++            val id = node.optInt("id", 0)
++            val name = node.str("title") ?: return@map
++            val bits = mutableListOf<String>()
++            node.str("start_date")?.take(4)?.takeIf { it.length == 4 }?.let { bits += it }
++            node.str("media_type")?.let { bits += it }
++            node.num("num_episodes")?.let { bits += "$it" }
++            hits += TrackHit(
++                TrackSource.MAL,
++                id.toString(),
++                name,
++                bits.joinToString(" · "),
++                node.optJSONObject("main_picture")?.str("medium"),
++            )
++        }
++        return hits
++    }
++
++    private suspend fun malDetail(hit: TrackHit): TrackDetail {
++        val id = hit.id.toIntOrNull() ?: return TrackDetail(hit)
++        val body = malGet("/anime/$id?fields=id,title,num_episodes,status,start_date,end_date,broadcast,related_anime")
++        val root = JSONObject(body)
++        val chain = mutableListOf<JSONObject>()
++        chain += root
++        root.optJSONArray("related_anime")?.map { related ->
++            val kind = related.str("relation_type") ?: return@map
++            if (kind != "sequel" && kind != "prequel") return@map
++            val node = related.optJSONObject("node") ?: return@map
++            chain += node
++        }
++        val ordered = chain.distinctBy { it.optInt("id", 0) }
++            .map { malSeason(it, 0) }
++            .sortedWith(compareBy({ sortKey(it) }, { it.key }))
++        val parts = ordered.size > 1
++        val seasons = ordered.mapIndexed { index, season -> season.copy(number = index + 1, part = parts) }
++        // MyAnimeList publishes a weekly broadcast slot, not the date of the next episode.
++        val note = if (seasons.any { it.nextAirAt == null && !it.finished }) {
++            "MyAnimeList مش بيقول ميعاد الحلقة الجاية، بس ميعاد البث الأسبوعي."
++        } else null
++        return TrackDetail(hit, seasons, note)
++    }
++
++    private fun malSeason(node: JSONObject, number: Int): TrackSeason {
++        val id = node.optInt("id", 0)
++        val total = node.num("num_episodes")
++        val status = node.str("status")
++        val start = dayMillis(node.str("start_date"))
++        val released = if (status == "finished_airing") total else null
++        return TrackSeason(
++            key = if (id != 0) id else -number,
++            number = number,
++            part = false,
++            total = total,
++            released = released,
++            firstAirAt = start,
++            startsAt = if (status == "not_yet_aired") start else null,
++            finished = status == "finished_airing",
++        )
++    }
++
++    // ---- Kitsu ------------------------------------------------------------------------
++
++    private suspend fun kitsuGet(path: String): String = app.get(
++        "$KITSU$path",
++        headers = mapOf("Accept" to "application/vnd.api+json"),
++        cacheTime = 0,
++    ).text
++
++    private suspend fun kitsuSearch(query: String): List<TrackHit> {
++        val body = kitsuGet("/anime?filter[text]=${encode(query)}&page[limit]=10")
++        val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
++        val hits = mutableListOf<TrackHit>()
++        data.map { row -> kitsuHit(row)?.let { hits += it } }
++        return hits
++    }
++
++    private fun kitsuHit(row: JSONObject): TrackHit? {
++        val id = row.str("id") ?: return null
++        val attributes = row.optJSONObject("attributes") ?: return null
++        val titles = attributes.optJSONObject("titles")
++        val name = attributes.str("canonicalTitle")
++            ?: titles?.str("en")
++            ?: titles?.str("en_jp")
++            ?: titles?.str("ja_jp")
++            ?: return null
++        val bits = mutableListOf<String>()
++        attributes.str("startDate")?.take(4)?.takeIf { it.length == 4 }?.let { bits += it }
++        attributes.str("subtype")?.let { bits += it }
++        attributes.num("episodeCount")?.let { bits += "$it" }
++        val poster = attributes.optJSONObject("posterImage")?.str("medium")
++        return TrackHit(TrackSource.KITSU, id, name, bits.joinToString(" · "), poster)
++    }
++
++    private suspend fun kitsuDetail(hit: TrackHit): TrackDetail {
++        val body = kitsuGet("/anime/${hit.id}")
++        val root = JSONObject(body).optJSONObject("data")?.optJSONObject("attributes")
++            ?: return TrackDetail(hit)
++        val relations = try {
++            kitsuGet("/anime/${hit.id}/media-relationships?include=destination&page[limit]=20")
++        } catch (t: Throwable) {
++            null
++        }
++        val chain = mutableListOf<JSONObject>()
++        chain += root
++        val relatedIds = mutableListOf<String>()
++        relations?.let { text ->
++            val json = JSONObject(text)
++            val included = json.optJSONArray("included")
++            val links = json.optJSONArray("data")
++            val sequelIds = mutableListOf<String>()
++            links?.map { link ->
++                val role = link.optJSONObject("attributes")?.str("role") ?: return@map
++                if (role != "sequel" && role != "prequel") return@map
++                val destination = link.optJSONObject("relationships")
++                    ?.optJSONObject("destination")
++                    ?.optJSONObject("links")
++                    ?.str("related")
++                    ?: return@map
++                sequelIds += destination.substringAfterLast('/')
++            }
++            included?.map { entry ->
++                val id = entry.str("id") ?: return@map
++                if (id in sequelIds) relatedIds += id
++            }
++        }
++        relatedIds.forEach { id ->
++            try {
++                val text = kitsuGet("/anime/$id")
++                JSONObject(text).optJSONObject("data")?.optJSONObject("attributes")?.let { chain += it }
++            } catch (_: Throwable) {
++                // a broken sequel link must not lose the entry he picked
++            }
++        }
++        val ordered = chain
++            .mapIndexed { index, attributes -> kitsuSeason(attributes, index + 1) }
++            .sortedWith(compareBy({ sortKey(it) }, { it.key }))
++        val parts = ordered.size > 1
++        val seasons = ordered.mapIndexed { index, season -> season.copy(number = index + 1, part = parts) }
++        val note = if (seasons.any { it.nextAirAt == null && !it.finished }) {
++            "Kitsu مش بيقول ميعاد الحلقة الجاية، بس تاريخ البداية والنهاية."
++        } else null
++        return TrackDetail(hit, seasons, note)
++    }
++
++    private fun kitsuSeason(attributes: JSONObject, number: Int): TrackSeason {
++        val total = attributes.num("episodeCount")
++        val status = attributes.str("status")
++        val start = isoMillis(attributes.str("startDate"))
++        val nextRelease = isoMillis(attributes.str("nextRelease"))
++        val released = when (status) {
++            "finished" -> total
++            else -> null
++        }
++        return TrackSeason(
++            key = (attributes.str("slug") ?: "k$number").hashCode(),
++            number = number,
++            part = false,
++            total = total,
++            released = released,
++            nextAirAt = nextRelease,
++            nextEpisode = if (nextRelease != null && released != null) released + 1 else null,
++            firstAirAt = start,
++            startsAt = if (status == "upcoming") start else null,
++            finished = status == "finished",
++        )
++    }
++}
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/utils/AppContextUtils.kt b/app/src/main/java/com/lagradost/cloudstream3/utils/AppContextUtils.kt
 index 2e38291..2a79e68 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/utils/AppContextUtils.kt
@@ -12962,10 +14332,10 @@ index 8af6450..0edb413 100644
  
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/utils/FeatureFlags.kt b/app/src/main/java/com/lagradost/cloudstream3/utils/FeatureFlags.kt
 new file mode 100644
-index 0000000..c7519bf
+index 0000000..0c719c6
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/utils/FeatureFlags.kt
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +package com.lagradost.cloudstream3.utils
 +
 +import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
@@ -12982,6 +14352,7 @@ index 0000000..c7519bf
 +
 +    const val FOLLOW = "follow"
 +    const val GOLD_BAR = "gold_bar"
++    const val TRACKING = "tracking"
 +    const val TRAILER = "trailer"
 +    const val EPISODE_ORDER = "episode_order"
 +    const val PLAYER_BUFFER = "player_buffer"
@@ -13515,6 +14886,42 @@ index 0000000..c789720
 +    android:shape="rectangle">
 +    <solid android:color="#B3000000" />
 +    <corners android:radius="4dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/bg_track_bar.xml b/app/src/main/res/drawable/bg_track_bar.xml
+new file mode 100644
+index 0000000..245abde
+--- /dev/null
++++ b/app/src/main/res/drawable/bg_track_bar.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- A closed season bar: quiet, so the red next-episode bar is the one that stands out. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <corners android:radius="10dp" />
++    <solid android:color="#22FFFFFF" />
++</shape>
+diff --git a/app/src/main/res/drawable/bg_track_bar_next.xml b/app/src/main/res/drawable/bg_track_bar_next.xml
+new file mode 100644
+index 0000000..74a1bf4
+--- /dev/null
++++ b/app/src/main/res/drawable/bg_track_bar_next.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- The bar carrying the next episode, the same red the summary under the poster uses. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <corners android:radius="10dp" />
++    <solid android:color="#D32F2F" />
++</shape>
+diff --git a/app/src/main/res/drawable/bg_track_site_badge.xml b/app/src/main/res/drawable/bg_track_site_badge.xml
+new file mode 100644
+index 0000000..c8033a8
+--- /dev/null
++++ b/app/src/main/res/drawable/bg_track_site_badge.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- The site's name on a result row: every row says where it came from. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <corners android:radius="6dp" />
++    <solid android:color="#33FFFFFF" />
 +</shape>
 diff --git a/app/src/main/res/drawable/bg_watch_point_marker.xml b/app/src/main/res/drawable/bg_watch_point_marker.xml
 new file mode 100644
@@ -14564,6 +15971,182 @@ index 0000000..7818dd1
 +        android:enabled="false"
 +        android:text="@string/follow_save_button" />
 +</LinearLayout>
+diff --git a/app/src/main/res/layout/dialog_tracking_series.xml b/app/src/main/res/layout/dialog_tracking_series.xml
+new file mode 100644
+index 0000000..f122535
+--- /dev/null
++++ b/app/src/main/res/layout/dialog_tracking_series.xml
+@@ -0,0 +1,67 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++    «التتبع» after a result is picked: the entry he linked, the site it came from, and one bar per
++    season or part. The bars are built in code (TrackingSheetViews), all of them closed, the one
++    carrying the next episode first.
++-->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="?android:attr/colorBackground"
++    android:orientation="vertical"
++    android:padding="16dp">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:gravity="center_vertical"
++        android:orientation="horizontal">
++
++        <TextView
++            android:id="@+id/tracking_series_title"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:ellipsize="end"
++            android:maxLines="2"
++            android:textColor="?attr/textColor"
++            android:textSize="18sp"
++            android:textStyle="bold" />
++
++        <Button
++            android:id="@+id/tracking_series_change"
++            style="?attr/borderlessButtonStyle"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/tracking_change" />
++    </LinearLayout>
++
++    <TextView
++        android:id="@+id/tracking_series_source"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:textColor="?attr/textColor"
++        android:textSize="12sp" />
++
++    <TextView
++        android:id="@+id/tracking_series_note"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:textColor="?attr/textColor"
++        android:textSize="12sp" />
++
++    <ScrollView
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_marginTop="10dp"
++        android:layout_weight="1"
++        android:scrollbars="vertical">
++
++        <LinearLayout
++            android:id="@+id/tracking_seasons"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="vertical" />
++    </ScrollView>
++</LinearLayout>
+diff --git a/app/src/main/res/layout/dialog_tracking_sheet.xml b/app/src/main/res/layout/dialog_tracking_sheet.xml
+new file mode 100644
+index 0000000..3ca1368
+--- /dev/null
++++ b/app/src/main/res/layout/dialog_tracking_sheet.xml
+@@ -0,0 +1,97 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++    «التتبع» first screen: one box that asks every information site at once, and one chip per site
++    for asking that site alone. Nothing here is playable; these are the sites the numbers and the
++    season dates come from.
++-->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="?android:attr/colorBackground"
++    android:orientation="vertical"
++    android:padding="16dp">
++
++    <TextView
++        android:id="@+id/tracking_title"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:text="@string/tracking_title"
++        android:textColor="?attr/textColor"
++        android:textSize="20sp"
++        android:textStyle="bold" />
++
++    <TextView
++        android:id="@+id/tracking_subtitle"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:text="@string/tracking_subtitle"
++        android:textColor="?attr/textColor"
++        android:textSize="12sp" />
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="10dp"
++        android:gravity="center_vertical"
++        android:orientation="horizontal">
++
++        <EditText
++            android:id="@+id/tracking_search_input"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:hint="@string/tracking_search_hint"
++            android:imeOptions="actionSearch"
++            android:importantForAutofill="no"
++            android:inputType="text"
++            android:maxLines="1"
++            android:textColor="?attr/textColor"
++            android:textColorHint="?attr/textColor" />
++
++        <Button
++            android:id="@+id/tracking_search_button"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="8dp"
++            android:text="@string/search" />
++    </LinearLayout>
++
++    <HorizontalScrollView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="6dp"
++        android:scrollbars="none">
++
++        <com.google.android.material.chip.ChipGroup
++            android:id="@+id/tracking_source_chips"
++            style="@style/ChipParent"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            app:selectionRequired="true"
++            app:singleSelection="true" />
++    </HorizontalScrollView>
++
++    <TextView
++        android:id="@+id/tracking_status"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="6dp"
++        android:textColor="?attr/textColor"
++        android:textSize="12sp" />
++
++    <ScrollView
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_marginTop="4dp"
++        android:layout_weight="1"
++        android:scrollbars="vertical">
++
++        <LinearLayout
++            android:id="@+id/tracking_results"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="vertical" />
++    </ScrollView>
++</LinearLayout>
 diff --git a/app/src/main/res/layout/follow_result_item.xml b/app/src/main/res/layout/follow_result_item.xml
 new file mode 100755
 index 0000000..e6842c6
@@ -15066,6 +16649,73 @@ index 0000000..db1b97a
 +    android:textColor="?attr/textColor"
 +    android:textSize="16sp"
 +    tools:text="Living room TV" />
+diff --git a/app/src/main/res/layout/item_tracking_result.xml b/app/src/main/res/layout/item_tracking_result.xml
+new file mode 100644
+index 0000000..910d38b
+--- /dev/null
++++ b/app/src/main/res/layout/item_tracking_result.xml
+@@ -0,0 +1,61 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- One row of a tracking search: the poster, the title, what the site says, and its name. -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:background="?attr/selectableItemBackground"
++    android:clickable="true"
++    android:focusable="true"
++    android:gravity="center_vertical"
++    android:orientation="horizontal"
++    android:paddingTop="6dp"
++    android:paddingBottom="6dp">
++
++    <ImageView
++        android:id="@+id/tracking_item_poster"
++        android:layout_width="45dp"
++        android:layout_height="64dp"
++        android:background="@drawable/bg_track_bar"
++        android:contentDescription="@null"
++        android:importantForAccessibility="no"
++        android:scaleType="centerCrop" />
++
++    <LinearLayout
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:layout_marginStart="8dp"
++        android:layout_weight="1"
++        android:orientation="vertical">
++
++        <TextView
++            android:id="@+id/tracking_item_title"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:ellipsize="end"
++            android:maxLines="1"
++            android:textColor="?attr/textColor"
++            android:textSize="14sp" />
++
++        <TextView
++            android:id="@+id/tracking_item_detail"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:ellipsize="end"
++            android:maxLines="1"
++            android:textColor="?attr/textColor"
++            android:textSize="12sp" />
++    </LinearLayout>
++
++    <TextView
++        android:id="@+id/tracking_item_site"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:layout_marginStart="8dp"
++        android:background="@drawable/bg_track_site_badge"
++        android:paddingStart="8dp"
++        android:paddingTop="2dp"
++        android:paddingEnd="8dp"
++        android:paddingBottom="2dp"
++        android:textColor="?attr/textColor"
++        android:textSize="11sp" />
++</LinearLayout>
 diff --git a/app/src/main/res/layout/main_settings.xml b/app/src/main/res/layout/main_settings.xml
 index 5c05599..a17a13f 100644
 --- a/app/src/main/res/layout/main_settings.xml
@@ -15749,7 +17399,7 @@ index b29fc51..88681a4 100644
          android:id="@+id/action_navigation_global_to_navigation_settings_extensions"
          app:destination="@id/navigation_settings_extensions"
 diff --git a/app/src/main/res/values-b+ar/strings.xml b/app/src/main/res/values-b+ar/strings.xml
-index ce0fe89..67789d3 100644
+index ce0fe89..b0ad3c0 100644
 --- a/app/src/main/res/values-b+ar/strings.xml
 +++ b/app/src/main/res/values-b+ar/strings.xml
 @@ -512,6 +512,58 @@
@@ -15760,7 +17410,7 @@ index ce0fe89..67789d3 100644
 +    <string name="follow_button_following">متابَع</string>
 +    <string name="follow_added">متابع %s</string>
 +    <string name="follow_removed">ألغيت متابعة %s</string>
-+    <string name="follow_pick_site_title">متابعة من موقع</string>
++    <string name="follow_pick_site_title">بحث الإضافات</string>
 +    <string name="follow_search_hint">اكتب اسم المسلسل</string>
 +    <string name="follow_searching_sites">جارٍ البحث في %d موقع…</string>
 +    <string name="follow_search_results">%d نتيجة</string>
@@ -15811,7 +17461,7 @@ index ce0fe89..67789d3 100644
      <string name="pref_category_bypass">تجاوز مزود خدمة الإنترنت</string>
      <string name="revert">استرجاع</string>
      <string name="jsdelivr_enabled">تعذر الوصول إلى جيثب. تشغيل وكيل jsDelivr …</string>
-@@ -770,4 +822,123 @@
+@@ -770,4 +822,149 @@
      <string name="player_orientation_pin_episode">هذه الحلقة فقط</string>
      <string name="player_orientation_pin_series">كل حلقات هذا المسلسل</string>
      <string name="player_orientation_pin_clear">إزالة التثبيت</string>
@@ -15929,11 +17579,37 @@ index ce0fe89..67789d3 100644
 +    <string name="social_done">تم تحميل %1$s (%2$s)</string>
 +    <string name="social_folder_card">مجلد السوشيال</string>
 +    <string name="result_trailer_action">الإعلان</string>
-+    <string name="result_track_action">ربط المواقع</string>
++    <string name="result_track_action">التتبع</string>
 +    <string name="trailer_opening">جاري البحث عن الإعلان…</string>
 +    <string name="trailer_failed">تعذر فتح الإعلان. اضغط مطولًا على الزر لتغيير المصدر.</string>
 +    <string name="trailer_page_missing">الصفحة ما زالت تُحمَّل. جرّب الإعلان بعد لحظة.</string>
 +    <string name="subtitle_turned_on">تم تشغيل الترجمة</string>
++
++    <!-- «التتبع»: ورقة مواقع المعلومات، منفصلة عن بحث الإضافات -->
++    <string name="tracking_title">التتبع</string>
++    <string name="tracking_subtitle">مواقع المعلومات: AniList و Shikimori و TMDB و MyAnimeList و Kitsu</string>
++    <string name="tracking_search_hint">اسم المسلسل</string>
++    <string name="tracking_all_sites">كل المواقع</string>
++    <string name="tracking_site_unavailable_chip">%1$s (مش متاح)</string>
++    <string name="tracking_searching">بيدوّر في %1$d موقع…</string>
++    <string name="tracking_loading">بيجيب تفاصيل %1$s…</string>
++    <string name="tracking_detail_failed">%1$s مقدرش يجاوب. جرّب تاني.</string>
++    <string name="tracking_no_results">مفيش نتائج</string>
++    <string name="tracking_sites_failed">%1$d موقع لم يستجب</string>
++    <string name="tracking_results_count">%1$d نتيجة</string>
++    <string name="tracking_pick_site">ابحث عن المسلسل واختار النتيجة الصح.</string>
++    <string name="tracking_change">تغيير</string>
++    <string name="tracking_linked">متتبَّع من %1$s</string>
++    <string name="tracking_no_seasons">%1$s عنده السلسلة بس مفيش مواسم ليها.</string>
++    <string name="tracking_episode_count">%1$d حلقة</string>
++    <string name="tracking_episodes_released">%1$d حلقة نزلت</string>
++    <string name="tracking_unknown">مش معروف</string>
++    <string name="tracking_first_episode">أول حلقة %1$s</string>
++    <string name="tracking_remaining">فاضل %1$d حلقة</string>
++    <string name="tracking_no_next_known">الموقع ده مش بيقول ميعاد الحلقة الجاية.</string>
++    <string name="tracking_source_line">%1$s · %2$s</string>
++    <string name="feature_tracking">ورقة التتبع</string>
++    <string name="feature_tracking_summary">زر التتبع والورقة اللي بتدوّر في مواقع المعلومات</string>
  </resources>
 diff --git a/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
 index 48b6923..a4947d0 100644
@@ -15962,7 +17638,7 @@ index bf1566c..4769ad0 100644
  
      <string name="legal_notice_text">Any legal issues regarding the content on this application
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 8976293..278274a 100644
+index 8976293..36ce37c 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -636,6 +636,58 @@
@@ -15973,7 +17649,7 @@ index 8976293..278274a 100644
 +    <string name="follow_button_following">Following</string>
 +    <string name="follow_added">Following %s</string>
 +    <string name="follow_removed">Stopped following %s</string>
-+    <string name="follow_pick_site_title">Follow from a site</string>
++    <string name="follow_pick_site_title">Extension search</string>
 +    <string name="follow_search_hint">Type a series name</string>
 +    <string name="follow_searching_sites">Searching %d sites…</string>
 +    <string name="follow_search_results">%d results</string>
@@ -16024,7 +17700,7 @@ index 8976293..278274a 100644
      <string name="subscription_deleted">Unsubscribed from %s</string>
      <string name="subscription_episode_released">Episode %d released!</string>
      <string name="action_subscribe">Subscribe</string>
-@@ -818,4 +870,123 @@
+@@ -818,4 +870,149 @@
      <string name="player_orientation_pin_episode">This episode only</string>
      <string name="player_orientation_pin_series">All episodes of this series</string>
      <string name="player_orientation_pin_clear">Remove pin</string>
@@ -16142,11 +17818,37 @@ index 8976293..278274a 100644
 +    <string name="social_done">Downloaded %1$s (%2$s)</string>
 +    <string name="social_folder_card">Social folder</string>
 +    <string name="result_trailer_action">Trailer</string>
-+    <string name="result_track_action">Link sites</string>
++    <string name="result_track_action">Tracking</string>
 +    <string name="trailer_opening">Looking up the trailer...</string>
 +    <string name="trailer_failed">Could not open the trailer. Long-press the button to change the source.</string>
 +    <string name="trailer_page_missing">The page is still loading. Try the trailer again in a moment.</string>
 +    <string name="subtitle_turned_on">Subtitles on</string>
++
++    <!-- «التتبع»: the sheet that reads the information sites, separate from the extensions search -->
++    <string name="tracking_title">Tracking</string>
++    <string name="tracking_subtitle">Information sites: AniList, Shikimori, TMDB, MyAnimeList, Kitsu</string>
++    <string name="tracking_search_hint">Series name</string>
++    <string name="tracking_all_sites">All sites</string>
++    <string name="tracking_site_unavailable_chip">%1$s (not set up)</string>
++    <string name="tracking_searching">Asking %1$d sites…</string>
++    <string name="tracking_loading">Reading %1$s…</string>
++    <string name="tracking_detail_failed">%1$s did not answer. Try again.</string>
++    <string name="tracking_no_results">Nothing found</string>
++    <string name="tracking_sites_failed">%1$d sites did not answer</string>
++    <string name="tracking_results_count">%1$d results</string>
++    <string name="tracking_pick_site">Search a series, then pick the entry that is right.</string>
++    <string name="tracking_change">Change</string>
++    <string name="tracking_linked">Linked from %1$s</string>
++    <string name="tracking_no_seasons">%1$s has the series but no seasons for it.</string>
++    <string name="tracking_episode_count">%1$d episodes</string>
++    <string name="tracking_episodes_released">%1$d episodes out</string>
++    <string name="tracking_unknown">unknown</string>
++    <string name="tracking_first_episode">First episode %1$s</string>
++    <string name="tracking_remaining">%1$d episodes left</string>
++    <string name="tracking_no_next_known">This site does not say when the next episode is.</string>
++    <string name="tracking_source_line">%1$s · %2$s</string>
++    <string name="feature_tracking">Tracking sheet</string>
++    <string name="feature_tracking_summary">The التتبع button and the sheet that searches the information sites</string>
  </resources>
 diff --git a/app/src/main/res/xml/settings_player.xml b/app/src/main/res/xml/settings_player.xml
 index f370fbc..cb49241 100644
@@ -16192,10 +17894,10 @@ index f370fbc..cb49241 100644
  </PreferenceScreen>
 diff --git a/app/src/test/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGateTest.kt b/app/src/test/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGateTest.kt
 new file mode 100644
-index 0000000..2697117
+index 0000000..698c46e
 --- /dev/null
 +++ b/app/src/test/java/com/lagradost/cloudstream3/ui/player/PlaybackWatchedGateTest.kt
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,72 @@
 +package com.lagradost.cloudstream3.ui.player
 +
 +import org.junit.Assert.assertFalse
@@ -16204,12 +17906,13 @@ index 0000000..2697117
 +
 +class PlaybackWatchedGateTest {
 +    @Test
-+    fun crossesConfiguredThresholdOnce() {
++    fun crossesThePointOncePerSession() {
 +        for (threshold in listOf(90, 95, 100)) {
 +            val gate = PlaybackWatchedGate()
 +            val point = threshold * 1_000L
-+            assertFalse(gate.sample(point - 300, 100_000, threshold))
++            assertFalse(gate.sample(point - 1_000, 100_000, threshold))
 +            assertTrue(gate.sample(point, 100_000, threshold))
++            assertFalse(gate.sample(point + 1_000, 100_000, threshold))
 +            gate.discontinuity()
 +            assertFalse(gate.sample(point - 300, 100_000, threshold))
 +            assertFalse(gate.sample(point, 100_000, threshold))
@@ -16217,18 +17920,45 @@ index 0000000..2697117
 +    }
 +
 +    @Test
-+    fun seekAndResumePastThresholdDoNotCount() {
++    fun oneSampleIsNeverACompletion() {
++        // A resume position above the point is not a completion on its own.
++        assertFalse(PlaybackWatchedGate().sample(96_000, 100_000, 95))
++        assertFalse(PlaybackWatchedGate().sample(100_000, 100_000, 95))
++    }
++
++    @Test
++    fun seekForwardPastThePointDoesNotCount() {
 +        val gate = PlaybackWatchedGate()
-+        assertFalse(gate.sample(90_000, 100_000, 95))
++        assertFalse(gate.sample(10_000, 100_000, 95))
++        gate.discontinuity() // the seek
++        assertFalse(gate.sample(97_000, 100_000, 95))
++        assertFalse(gate.sample(98_000, 100_000, 95))
++    }
++
++    @Test
++    fun resumeAtOrPastThePointCountsWhenPlaybackReachesTheEnd() {
++        val gate = PlaybackWatchedGate()
++        assertFalse(gate.sample(96_000, 100_000, 95))
++        assertFalse(gate.sample(97_000, 100_000, 95))
++        assertFalse(gate.sample(98_000, 100_000, 95))
++        assertTrue(gate.sample(100_000, 100_000, 95, reachedEnd = true))
++        assertFalse(gate.sample(100_000, 100_000, 95, reachedEnd = true))
++    }
++
++    @Test
++    fun resumePastThePointWithoutTheEndDoesNotCount() {
++        val gate = PlaybackWatchedGate()
++        assertFalse(gate.sample(96_000, 100_000, 95))
++        assertFalse(gate.sample(97_500, 100_000, 95))
 +        gate.discontinuity()
 +        assertFalse(gate.sample(98_000, 100_000, 95))
-+        assertFalse(gate.sample(99_000, 100_000, 95))
-+        gate.discontinuity()
-+        assertFalse(gate.sample(96_000, 100_000, 95))
-+        gate.discontinuity()
-+        assertFalse(gate.sample(94_800, 100_000, 95))
-+        assertTrue(gate.sample(95_000, 100_000, 95))
-+        assertFalse(PlaybackWatchedGate().sample(96_000, 100_000, 95))
++    }
++
++    @Test
++    fun aSessionThatStartsBelowThePointStillCrossesAtTheEnd() {
++        val gate = PlaybackWatchedGate()
++        assertFalse(gate.sample(20_000, 100_000, 95))
++        assertTrue(gate.sample(100_000, 100_000, 95, reachedEnd = true))
 +    }
 +
 +    @Test
@@ -16240,6 +17970,181 @@ index 0000000..2697117
 +        assertTrue(gate.sample(96, 101, 95))
 +    }
 +}
+diff --git a/app/src/test/java/com/lagradost/cloudstream3/ui/tracking/TrackingRenderTest.kt b/app/src/test/java/com/lagradost/cloudstream3/ui/tracking/TrackingRenderTest.kt
+new file mode 100644
+index 0000000..93737ea
+--- /dev/null
++++ b/app/src/test/java/com/lagradost/cloudstream3/ui/tracking/TrackingRenderTest.kt
+@@ -0,0 +1,160 @@
++package com.lagradost.cloudstream3.ui.tracking
++
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import android.widget.TextView
++import androidx.appcompat.view.ContextThemeWrapper
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
++import com.google.android.material.chip.Chip
++import com.google.android.material.chip.ChipDrawable
++import com.google.android.material.chip.ChipGroup
++import com.lagradost.cloudstream3.R
++import com.lagradost.cloudstream3.databinding.DialogFollowSiteBinding
++import com.lagradost.cloudstream3.databinding.DialogTrackingSeriesBinding
++import com.lagradost.cloudstream3.databinding.DialogTrackingSheetBinding
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.annotation.Config
++import org.robolectric.annotation.GraphicsMode
++import java.io.File
++import java.util.concurrent.TimeUnit
++
++/**
++ * The three pictures, taken from the screens themselves rather than drawn by hand: the same layout
++ * files, the same chip style, and the same [TrackingSheetViews] the phone runs. Only the data is
++ * sample data, because nothing here may touch the network.
++ *
++ * The images land in app/build/reports/renders and the workflow publishes them.
++ */
++@RunWith(RobolectricTestRunner::class)
++@GraphicsMode(GraphicsMode.Mode.NATIVE)
++@Config(sdk = [34], qualifiers = "ar-rEG-xxhdpi")
++class TrackingRenderTest {
++    private val context = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.AppTheme)
++    private val outDir = File("build/reports/renders").apply { mkdirs() }
++
++    /** 1. The extensions search, «بحث الإضافات»: the follow button's picker, unchanged in shape. */
++    @Test
++    fun rendersExtensionsSearch() {
++        val binding = DialogFollowSiteBinding.inflate(LayoutInflater.from(context))
++        binding.followSearchInput.setText("Black Clover")
++        addChip(binding.followSiteChips, context.getString(R.string.follow_all_sites), true)
++        listOf("Anime4up", "Witanime", "Anime3rb", "HiAnime", "AnimeLek", "AnimeSlayer")
++            .forEach { addChip(binding.followSiteChips, it, false) }
++        binding.followStatus.text = context.getString(R.string.follow_search_results, 4)
++        binding.followSave.isEnabled = true
++        binding.followResults.layoutManager = LinearLayoutManager(context)
++        binding.followResults.adapter = SiteRowAdapter(
++            listOf(
++                "Anime4up" to "Black Clover",
++                "Witanime" to "Black Clover",
++                "Anime3rb" to "Black Clover - الموسم الثاني",
++                "HiAnime" to "Black Clover (TV)",
++            )
++        )
++        render(binding.root, "01_extension_search", full = false)
++    }
++
++    /** 2. The tracking sheet, «التتبع»: the information sites, asked together from the top box. */
++    @Test
++    fun rendersTrackingSearch() {
++        val binding = DialogTrackingSheetBinding.inflate(LayoutInflater.from(context))
++        binding.trackingSearchInput.setText("Black Clover")
++        TrackingSheetViews.chips(context, binding.trackingSourceChips, null) {}
++        val hits = listOf(
++            TrackHit(TrackSource.ANILIST, "97940", "Black Clover", "2017 · tv · 170"),
++            TrackHit(TrackSource.SHIKIMORI, "34572", "Black Clover", "2017 · tv · 170"),
++            TrackHit(TrackSource.TMDB, "73223", "Black Clover", "2017"),
++            TrackHit(TrackSource.KITSU, "13209", "Black Clover", "2017 · TV · 170"),
++        )
++        binding.trackingStatus.text = TrackingSheetViews.status(context, 4, hits.size, 0)
++        TrackingSheetViews.results(context, binding.trackingResults, hits) {}
++        render(binding.root, "02_tracking_search", full = true)
++    }
++
++    /**
++     * 3. The page after he picks: AniList, sample data, one bar per part. The part with the next
++     * episode is the red one and sits first; the part that has not started shows its start date.
++     */
++    @Test
++    fun rendersTrackingSeries() {
++        val binding = DialogTrackingSeriesBinding.inflate(LayoutInflater.from(context))
++        val now = System.currentTimeMillis()
++        binding.trackingSeriesTitle.text = "Black Clover"
++        binding.trackingSeriesSource.text = "AniList · 2017 · tv · 170"
++        binding.trackingSeriesNote.text = context.getString(R.string.tracking_linked, "AniList")
++        val seasons = listOf(
++            TrackSeason(
++                key = 97940, number = 1, part = true, total = 170, released = 170,
++                firstAirAt = now - TimeUnit.DAYS.toMillis(900), finished = true,
++            ),
++            TrackSeason(
++                key = 101351, number = 2, part = true, total = 12, released = 4, nextEpisode = 5,
++                nextAirAt = now + TimeUnit.DAYS.toMillis(3) + TimeUnit.HOURS.toMillis(4),
++                firstAirAt = now - TimeUnit.DAYS.toMillis(60),
++            ),
++            TrackSeason(
++                key = 999999, number = 3, part = true, total = 12, released = 0,
++                startsAt = now + TimeUnit.DAYS.toMillis(40),
++                firstAirAt = now + TimeUnit.DAYS.toMillis(40),
++            ),
++        )
++        TrackingSheetViews.seasons(context, binding.trackingSeasons, seasons, mutableSetOf(), now)
++        render(binding.root, "03_tracking_series", full = true)
++    }
++
++    private fun addChip(group: ChipGroup, label: String, checked: Boolean) {
++        val chip = Chip(context)
++        chip.setChipDrawable(ChipDrawable.createFromAttributes(context, null, 0, R.style.ChipFilled))
++        chip.id = View.generateViewId()
++        chip.text = label
++        chip.isCheckable = true
++        chip.isChecked = checked
++        group.addView(chip)
++    }
++
++    private fun render(root: View, name: String, full: Boolean) {
++        val width = 1080
++        val maxHeight = 2400
++        root.measure(
++            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
++            View.MeasureSpec.makeMeasureSpec(
++                maxHeight,
++                if (full) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
++            )
++        )
++        val height = if (full) maxHeight else maxOf(root.measuredHeight, 600)
++        root.layout(0, 0, width, height)
++        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(bitmap)
++        canvas.drawColor(0xFF121212.toInt())
++        root.draw(canvas)
++        File(outDir, "$name.png").outputStream().use { stream ->
++            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
++        }
++    }
++
++    /** The picker's own row layout, filled the way its adapter fills it. */
++    private class SiteRowAdapter(private val rows: List<Pair<String, String>>) :
++        RecyclerView.Adapter<SiteRowAdapter.Holder>() {
++        class Holder(val row: View) : RecyclerView.ViewHolder(row)
++
++        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(
++            LayoutInflater.from(parent.context).inflate(R.layout.follow_result_item, parent, false)
++        )
++
++        override fun getItemCount() = rows.size
++
++        override fun onBindViewHolder(holder: Holder, position: Int) {
++            val (site, title) = rows[position]
++            holder.row.findViewById<TextView>(R.id.follow_item_title).text = title
++            holder.row.findViewById<TextView>(R.id.follow_item_site).text = site
++        }
++    }
++}
+diff --git a/app/src/test/resources/robolectric.properties b/app/src/test/resources/robolectric.properties
+new file mode 100644
+index 0000000..54fa982
+--- /dev/null
++++ b/app/src/test/resources/robolectric.properties
+@@ -0,0 +1,3 @@
++sdk=34
++conscryptMode=OFF
++graphicsMode=NATIVE
 diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
 index 0dc7e84..3630687 100644
 --- a/gradle/libs.versions.toml
