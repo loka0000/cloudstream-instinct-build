@@ -91,8 +91,13 @@ jobs:
             git config user.name "instinct"
             git config user.email "instinct@users.noreply.github.com"
             git add -f renders
-            git commit -m "Renders from run $GITHUB_RUN_ID"
-            git push origin HEAD:main
+            # A run whose pictures did not change has nothing to commit; that is not a failure.
+            if git diff --cached --quiet; then
+              echo "renders unchanged since the last run"
+            else
+              git commit -m "Renders from run $GITHUB_RUN_ID"
+              git push origin HEAD:main
+            fi
           else
             echo "no renders were produced"
           fi
