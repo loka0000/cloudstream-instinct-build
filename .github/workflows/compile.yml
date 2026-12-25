@@ -24,7 +24,7 @@ jobs:
 
       - name: Apply the working tree patch
         run: |
-          git apply --binary --verbose item15-r1.patch
+          git apply --binary --verbose latest.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Grant execute permission for gradlew
