@@ -2,9 +2,14 @@ name: Compile check (stable release Kotlin)
 
 on:
   workflow_dispatch:
+  # A new current.patch is the signal to check it: the compile, the unit tests and the three
+  # rendered screens all come back from one push, with no button to press.
+  push:
+    paths:
+      - current.patch
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   compile:
@@ -50,3 +55,42 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
+
+      # The watched-threshold tests are pure Kotlin, so they run here on every patch, not only
+      # when someone remembers to run them.
+      - name: Unit tests
+        if: always()
+        run: |
+          set +e
+          ./gradlew :app:testStableReleaseUnitTest --stacktrace --no-daemon > /tmp/test.log 2>&1
+          code=$?
+          echo "gradle test exit code: $code"
+          {
+            echo "### Unit tests: exit $code"
+            echo '```'
+            grep -E 'FAILED|tests completed|^e: |error:|BUILD FAILED|Could not resolve' /tmp/test.log | head -n 80
+            echo '```'
+            echo '### Test tail'
+            echo '```'
+            tail -n 40 /tmp/test.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      # The three screens are rendered off the phone by the screenshot test; this puts the PNGs
+      # where he can open them without an account or a download.
+      - name: Publish renders
+        if: always()
+        run: |
+          mkdir -p renders
+          find app -path '*reports/renders*' -name '*.png' -exec cp {} renders/ \;
+          ls -l renders
+          if [ -n "$(ls -A renders)" ]; then
+            git config user.name "instinct"
+            git config user.email "instinct@users.noreply.github.com"
+            git add -f renders
+            git commit -m "Renders from run $GITHUB_RUN_ID"
+            git push origin HEAD:main
+          else
+            echo "no renders were produced"
+          fi
