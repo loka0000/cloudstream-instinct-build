@@ -22,11 +22,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Apply the working tree patch
+      - name: Apply current.patch
         run: |
-          PATCH=$(ls -1 item*-r*.patch | sort -V | tail -1)
-          echo "applying $PATCH"
-          git apply --binary --verbose "$PATCH"
+          ls -l current.patch
+          sha256sum current.patch
+          git apply --binary --verbose current.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Grant execute permission for gradlew
@@ -40,6 +40,7 @@ jobs:
           echo "gradle exit code: $code"
           {
             echo "### Compile result: exit $code"
+            echo "patch sha256: $(sha256sum current.patch | cut -d' ' -f1)"
             echo '```'
             grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
             echo '```'
