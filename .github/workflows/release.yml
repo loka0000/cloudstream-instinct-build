@@ -13,14 +13,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Apply current.patch
+      - name: Apply the newest patch
         id: patch
         run: |
-          ls -l current.patch
-          SHA=$(sha256sum current.patch | cut -d' ' -f1)
-          echo "current.patch sha256: $SHA"
+          PATCH=$(ls -1 current-patch*.patch | sort -V | tail -n 1)
+          echo "applying $PATCH"
+          ls -l "$PATCH"
+          SHA=$(sha256sum "$PATCH" | cut -d' ' -f1)
+          echo "patch sha256: $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          git apply --binary --verbose current.patch
+          git apply --binary --verbose "$PATCH"
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Set up JDK 17
