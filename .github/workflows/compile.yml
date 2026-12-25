@@ -2,11 +2,11 @@ name: Compile check (stable release Kotlin)
 
 on:
   workflow_dispatch:
-  # A new current.patch is the signal to check it: the compile, the unit tests and the three
+  # A new current-patch.patch is the signal to check it: the compile, the unit tests and the three
   # rendered screens all come back from one push, with no button to press.
   push:
     paths:
-      - current.patch
+      - current-patch.patch
 
 permissions:
   contents: write
@@ -27,11 +27,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Apply current.patch
+      - name: Apply current-patch.patch
         run: |
-          ls -l current.patch
-          sha256sum current.patch
-          git apply --binary --verbose current.patch
+          ls -l current-patch.patch
+          sha256sum current-patch.patch
+          git apply --binary --verbose current-patch.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Grant execute permission for gradlew
@@ -45,7 +45,7 @@ jobs:
           echo "gradle exit code: $code"
           {
             echo "### Compile result: exit $code"
-            echo "patch sha256: $(sha256sum current.patch | cut -d' ' -f1)"
+            echo "patch sha256: $(sha256sum current-patch.patch | cut -d' ' -f1)"
             echo '```'
             grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
             echo '```'
