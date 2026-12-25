@@ -13,11 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Apply the working tree patch
+      - name: Apply current.patch
+        id: patch
         run: |
-          PATCH=$(ls -1 item*-r*.patch | sort -V | tail -1)
-          echo "applying $PATCH"
-          git apply --binary --verbose "$PATCH"
+          ls -l current.patch
+          SHA=$(sha256sum current.patch | cut -d' ' -f1)
+          echo "current.patch sha256: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          git apply --binary --verbose current.patch
           echo "changed files: $(git status --porcelain | wc -l)"
 
       - name: Set up JDK 17
@@ -50,6 +53,7 @@ jobs:
           echo "gradle exit code: $code"
           {
             echo "### Release build: exit $code"
+            echo "patch sha256: ${{ steps.patch.outputs.sha }}"
             echo '```'
             grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
             echo '```'
@@ -60,15 +64,68 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
 
-      - name: Show and check the APK signature
+      - name: Check the APK signature
+        id: sig
         run: |
-          ls -l app/build/outputs/apk/stable/release/
-          sha256sum app/build/outputs/apk/stable/release/*.apk
-          keytool -printcert -jarfile app/build/outputs/apk/stable/release/*.apk | head -20
+          APK=$(ls app/build/outputs/apk/stable/release/*.apk | head -1)
+          ls -l "$APK"
+          APK_SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "apk sha256: $APK_SHA"
+          echo "apk_sha=$APK_SHA" >> "$GITHUB_OUTPUT"
+          python3 - "$APK" <<'PY'
+          import hashlib, struct, sys
+
+          EXPECTED = "11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9"
+
+          data = open(sys.argv[1], "rb").read()
+          eocd = data.rfind(b"PK\x05\x06")
+          if eocd < 0:
+              print("FAIL: no zip end record")
+              sys.exit(1)
+          cd_off = struct.unpack("<I", data[eocd + 16:eocd + 20])[0]
+          if data[cd_off - 16:cd_off] != b"APK Sig Block 42":
+              print("FAIL: no APK signing block, the APK is not signed")
+              sys.exit(1)
+          block_size = struct.unpack("<Q", data[cd_off - 24:cd_off - 16])[0]
+          off = cd_off - block_size - 8 + 8
+          cert = None
+          while off < cd_off - 24:
+              length = struct.unpack("<Q", data[off:off + 8])[0]
+              pair_id = struct.unpack("<I", data[off + 8:off + 12])[0]
+              value = data[off + 12:off + 8 + length]
+              if pair_id in (0x7109871A, 0xF05368C0):
+                  p = 4
+                  p += 4 + struct.unpack("<I", value[p:p + 4])[0]
+                  p += 4
+                  p += 4 + struct.unpack("<I", value[p:p + 4])[0]
+                  digests = struct.unpack("<I", value[p:p + 4])[0]
+                  p += 4 + digests
+                  p += 4
+                  cert_len = struct.unpack("<I", value[p:p + 4])[0]
+                  p += 4
+                  cert = value[p:p + cert_len]
+                  break
+              off += 8 + length
+          if cert is None:
+              print("FAIL: no signing certificate found in the APK")
+              sys.exit(1)
+          digest = hashlib.sha256(cert).hexdigest().upper()
+          fingerprint = ":".join(digest[i:i + 2] for i in range(0, 64, 2))
+          print("certificate SHA-256: " + fingerprint)
+          if fingerprint != EXPECTED:
+              print("FAIL: signed with the wrong key, expected " + EXPECTED)
+              sys.exit(1)
+          print("OK: signed with the permanent key")
+          PY
 
       - name: Publish the APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: CloudStream Instinct build ${{ github.run_number }}
+          body: |
+            Built from: current.patch
+            Patch sha256: ${{ steps.patch.outputs.sha }}
+            APK sha256: ${{ steps.sig.outputs.apk_sha }}
+            Certificate SHA-256: 11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9
           files: app/build/outputs/apk/stable/release/*.apk
