@@ -12230,10 +12230,10 @@ index 3725a99..0e703ea 100644
              }, onClick = {
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/ui/social/SocialDownloadFragment.kt b/app/src/main/java/com/lagradost/cloudstream3/ui/social/SocialDownloadFragment.kt
 new file mode 100644
-index 0000000..26fd80b
+index 0000000..76f8fd0
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/ui/social/SocialDownloadFragment.kt
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,167 @@
 +package com.lagradost.cloudstream3.ui.social
 +
 +import android.os.Bundle
@@ -12255,6 +12255,7 @@ index 0000000..26fd80b
 +import com.lagradost.cloudstream3.utils.UIHelper.colorFromAttribute
 +import com.lagradost.cloudstream3.utils.UIHelper.fixSystemBarsPadding
 +import com.lagradost.cloudstream3.utils.social.SocialDownloader
++import coil3.load
 +import kotlinx.coroutines.launch
 +
 +/**
@@ -12268,6 +12269,8 @@ index 0000000..26fd80b
 +    companion object {
 +        const val ARG_URL = "social_url"
 +    }
++
++    private var video: SocialDownloader.Video? = null
 +
 +    override fun fixLayout(view: View) {
 +        fixSystemBarsPadding(
@@ -12311,6 +12314,11 @@ index 0000000..26fd80b
 +        viewLifecycleOwner.lifecycleScope.launch {
 +            try {
 +                val video = SocialDownloader.info(ctx, url)
++                this@SocialDownloadFragment.video = video
++                video.thumbnail?.let { poster ->
++                    binding.socialThumb.isVisible = true
++                    binding.socialThumb.load(poster)
++                }
 +                status(binding, video.title)
 +                if (video.qualities.isEmpty()) {
 +                    status(binding, getString(R.string.social_no_qualities))
@@ -12326,7 +12334,7 @@ index 0000000..26fd80b
 +                        setTextColor(ctx.colorFromAttribute(R.attr.textColor))
 +                        setPadding(0, (12 * density).toInt(), 0, (12 * density).toInt())
 +                        setOnClickListener {
-+                            startDownload(binding, url, quality.formatId)
++                            startDownload(binding, quality.formatId)
 +                        }
 +                    })
 +                }
@@ -12339,14 +12347,14 @@ index 0000000..26fd80b
 +
 +    private fun startDownload(
 +        binding: FragmentSocialDownloadBinding,
-+        url: String,
 +        formatId: String,
 +    ) {
 +        val ctx = context ?: return
++        val video = this.video ?: return
 +        binding.socialQualities.removeAllViews()
 +        status(binding, getString(R.string.social_downloading))
 +        viewLifecycleOwner.lifecycleScope.launch {
-+            val file = SocialDownloader.download(ctx, url, formatId) { progress ->
++            val file = SocialDownloader.download(ctx, video, formatId) { progress ->
 +                binding.socialStatus.post {
 +                    binding.socialStatus.text =
 +                        getString(R.string.social_downloading_percent, progress.toInt())
@@ -12418,7 +12426,7 @@ index 2e38291..2a79e68 100644
          val prefs = PreferenceManager.getDefaultSharedPreferences(this)
          return prefs.getBoolean(
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/utils/DataStoreHelper.kt b/app/src/main/java/com/lagradost/cloudstream3/utils/DataStoreHelper.kt
-index 8af6450..7007549 100644
+index 8af6450..f351ef6 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/utils/DataStoreHelper.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/utils/DataStoreHelper.kt
 @@ -32,6 +32,7 @@ import com.lagradost.cloudstream3.ui.result.EpisodeSortType
@@ -12429,7 +12437,15 @@ index 8af6450..7007549 100644
  import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
  import com.lagradost.cloudstream3.utils.serializers.WriteOnlySerializer
  import kotlinx.coroutines.flow.MutableStateFlow
-@@ -62,6 +63,9 @@ const val RESULT_DUB = "result_dub"
+@@ -46,6 +47,7 @@ import java.util.Date
+ import java.util.GregorianCalendar
+ import kotlin.reflect.KClass
+ import kotlin.reflect.KProperty
++import com.lagradost.cloudstream3.utils.social.SocialDownloader
+ 
+ const val VIDEO_POS_DUR = "video_pos_dur"
+ const val VIDEO_WATCH_STATE = "video_watch_state"
+@@ -62,6 +64,9 @@ const val RESULT_DUB = "result_dub"
  const val KEY_RESULT_SORT = "result_sort"
  const val USER_PINNED_PROVIDERS = "user_pinned_providers" // Key for pinned user set
  
@@ -12439,7 +12455,7 @@ index 8af6450..7007549 100644
  class UserPreferenceDelegate<T : Any>(
      private val key: String,
      private val default: T,
-@@ -148,6 +152,18 @@ object DataStoreHelper {
+@@ -148,6 +153,18 @@ object DataStoreHelper {
      var playBackSpeed: Float by UserPreferenceDelegate("playback_speed", 1.0f)
      var resizeMode: Int by UserPreferenceDelegate("resize_mode", 0)
  
@@ -12458,7 +12474,7 @@ index 8af6450..7007549 100644
      // Orientation pins set from the player's rotate button long-press.
      // Stored as "key=orientation" entries; a key may itself contain '=', so the split is on the last one.
      private var seriesOrientationPins: List<String> by UserPreferenceDelegate(
-@@ -157,28 +173,64 @@ object DataStoreHelper {
+@@ -157,28 +174,64 @@ object DataStoreHelper {
          "player_episode_orientation_pin", List(0) { "" }
      )
  
@@ -12535,7 +12551,7 @@ index 8af6450..7007549 100644
  
      fun setSeriesOrientationPin(seriesKey: String, orientation: Int?) =
          setOrientationPin(seriesKey, orientation, false)
-@@ -186,6 +238,12 @@ object DataStoreHelper {
+@@ -186,6 +239,12 @@ object DataStoreHelper {
      fun setEpisodeOrientationPin(episodeKey: String, orientation: Int?) =
          setOrientationPin(episodeKey, orientation, true)
  
@@ -12548,7 +12564,7 @@ index 8af6450..7007549 100644
      var librarySortingMode: Int by UserPreferenceDelegate(
          "library_sorting_mode",
          ListSorting.AlphabeticalA.ordinal
-@@ -761,7 +819,8 @@ object DataStoreHelper {
+@@ -761,7 +820,8 @@ object DataStoreHelper {
          }
  
          val percentage = position * 100L / duration
@@ -12558,6 +12574,17 @@ index 8af6450..7007549 100644
          val resumeMeta = if (nextEp) nextEpisode else currentEpisode
          if (resumeMeta == null && nextEp) {
              // remove last watched as it is the last episode and you have watched too much
+@@ -817,6 +877,10 @@ object DataStoreHelper {
+             removeKey("$currentAccount/$VIDEO_WATCH_STATE", id.toString())
+         } else {
+             setKey("$currentAccount/$VIDEO_WATCH_STATE", id.toString(), watchState)
++            // Item 19: a video downloaded from a social link deletes itself once it is watched.
++            if (watchState == VideoWatchState.Watched) {
++                SocialDownloader.deleteWatched(context, id)
++            }
+         }
+     }
+ 
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/utils/FeatureFlags.kt b/app/src/main/java/com/lagradost/cloudstream3/utils/FeatureFlags.kt
 new file mode 100644
 index 0000000..c7519bf
@@ -12729,14 +12756,22 @@ index adefedd..2105716 100644
          ids: Set<Int>,
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/utils/social/SocialDownloader.kt b/app/src/main/java/com/lagradost/cloudstream3/utils/social/SocialDownloader.kt
 new file mode 100644
-index 0000000..9f02b73
+index 0000000..a40ff59
 --- /dev/null
 +++ b/app/src/main/java/com/lagradost/cloudstream3/utils/social/SocialDownloader.kt
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,237 @@
 +package com.lagradost.cloudstream3.utils.social
 +
 +import android.content.Context
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKey
++import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
++import com.lagradost.cloudstream3.utils.DOWNLOAD_EPISODE_CACHE
++import com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE
++import com.lagradost.cloudstream3.TvType
 +import com.lagradost.cloudstream3.mvvm.logError
++import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
++import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 +import com.yausername.youtubedl_android.YoutubeDL
 +import com.yausername.youtubedl_android.YoutubeDLRequest
 +import kotlinx.coroutines.Dispatchers
@@ -12753,6 +12788,9 @@ index 0000000..9f02b73
 + */
 +object SocialDownloader {
 +    private const val FOLDER = "social"
++
++    /** What the downloads page shows as the source of these entries. */
++    private const val SOCIAL_API = "social"
 +
 +    /** One choice in the quality list: the yt-dlp format id and what to show next to it. */
 +    data class Quality(
@@ -12786,6 +12824,9 @@ index 0000000..9f02b73
 +        val base = context.getExternalFilesDir(null) ?: context.filesDir
 +        return File(base, FOLDER)
 +    }
++
++    private fun basePath(context: Context): String =
++        (context.getExternalFilesDir(null) ?: context.filesDir).absolutePath
 +
 +    fun downloaded(context: Context): List<File> {
 +        return folder(context).listFiles()
@@ -12836,14 +12877,14 @@ index 0000000..9f02b73
 +     */
 +    suspend fun download(
 +        context: Context,
-+        url: String,
++        video: Video,
 +        formatId: String?,
 +        onProgress: (Float) -> Unit,
 +    ): File? = withContext(Dispatchers.IO) {
 +        ensureReady(context)
 +        val target = folder(context)
 +        target.mkdirs()
-+        val request = YoutubeDLRequest(url)
++        val request = YoutubeDLRequest(video.url)
 +        request.addOption("-o", File(target, "%(title).120B.%(ext)s").absolutePath)
 +        request.addOption(
 +            "-f",
@@ -12858,9 +12899,91 @@ index 0000000..9f02b73
 +            logError(t)
 +            return@withContext null
 +        }
-+        target.listFiles()
++        val file = target.listFiles()
 +            ?.filter { it.isFile && it.name !in before }
 +            ?.maxByOrNull { it.length() }
++        if (file != null) register(context, video, file)
++        file
++    }
++
++    private fun headerId(url: String): Int = url.hashCode()
++
++    private fun childId(url: String): Int = url.hashCode() * 31 + 7
++
++    /**
++     * The records CloudStream's own downloads page reads. Without them the file sits on disk and
++     * the page stays empty, which is why he asked for this.
++     */
++    fun register(context: Context, video: Video, file: File) {
++        try {
++            val now = System.currentTimeMillis()
++            val header = headerId(video.url)
++            val child = childId(video.url)
++            setKey(
++                DOWNLOAD_HEADER_CACHE, header.toString(),
++                DownloadObjects.DownloadHeaderCached(
++                    apiName = SOCIAL_API,
++                    url = video.url,
++                    type = TvType.Movie,
++                    name = video.title,
++                    poster = video.thumbnail,
++                    cacheTime = now,
++                    id = header,
++                )
++            )
++            setKey(
++                DOWNLOAD_EPISODE_CACHE, child.toString(),
++                DownloadObjects.DownloadEpisodeCached(
++                    name = file.name,
++                    poster = video.thumbnail,
++                    episode = 1,
++                    season = null,
++                    parentId = header,
++                    score = null,
++                    description = video.description,
++                    cacheTime = now,
++                    id = child,
++                )
++            )
++            setKey(
++                VideoDownloadManager.KEY_DOWNLOAD_INFO, child.toString(),
++                DownloadObjects.DownloadedFileInfo(
++                    totalBytes = file.length(),
++                    relativePath = FOLDER,
++                    displayName = file.name,
++                    extraInfo = null,
++                    basePath = basePath(context),
++                    linkHash = video.url.hashCode(),
++                )
++            )
++        } catch (t: Throwable) {
++            logError(t)
++        }
++    }
++
++    /**
++     * Marking the video watched in the player deletes the file and its records, so a watched video
++     * does not sit in his storage. Only this app's own social folder is touched.
++     */
++    fun deleteWatched(context: Context, episodeId: Int) {
++        try {
++            val key = episodeId.toString()
++            val info = getKey<DownloadObjects.DownloadedFileInfo>(
++                VideoDownloadManager.KEY_DOWNLOAD_INFO, key
++            ) ?: return
++            if (info.basePath != basePath(context) || info.relativePath != FOLDER) return
++            val name = info.displayName
++            val file = File(folder(context), name)
++            if (file.exists()) file.delete()
++            val episode = getKey<DownloadObjects.DownloadEpisodeCached>(
++                DOWNLOAD_EPISODE_CACHE, key
++            )
++            removeKey(VideoDownloadManager.KEY_DOWNLOAD_INFO, key)
++            removeKey(DOWNLOAD_EPISODE_CACHE, key)
++            if (episode != null) removeKey(DOWNLOAD_HEADER_CACHE, episode.parentId.toString())
++        } catch (t: Throwable) {
++            logError(t)
++        }
 +    }
 +
 +    /** A size as a file manager would show it. */
@@ -14328,10 +14451,10 @@ index 7963ef2..f275c15 100644
  </LinearLayout>
 diff --git a/app/src/main/res/layout/fragment_social_download.xml b/app/src/main/res/layout/fragment_social_download.xml
 new file mode 100644
-index 0000000..a045e36
+index 0000000..da7b3aa
 --- /dev/null
 +++ b/app/src/main/res/layout/fragment_social_download.xml
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,113 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -14395,6 +14518,16 @@ index 0000000..a045e36
 +                android:layout_height="wrap_content"
 +                android:layout_marginTop="8dp"
 +                android:text="@string/social_fetch" />
++
++            <ImageView
++                android:id="@+id/social_thumb"
++                android:layout_width="120dp"
++                android:layout_height="68dp"
++                android:layout_marginTop="12dp"
++                android:background="?attr/primaryGrayBackground"
++                android:scaleType="centerCrop"
++                android:visibility="gone"
++                tools:ignore="ContentDescription" />
 +
 +            <TextView
 +                android:id="@+id/social_status"
