@@ -31,4 +31,19 @@ jobs:
         run: chmod +x gradlew
 
       - name: Compile stable release Kotlin
-        run: ./gradlew :app:compileStableReleaseKotlin --stacktrace --no-daemon
+        run: |
+          set +e
+          ./gradlew :app:compileStableReleaseKotlin --stacktrace --no-daemon > /tmp/build.log 2>&1
+          code=$?
+          echo "gradle exit code: $code"
+          {
+            echo "### Compile result: exit $code"
+            echo '```'
+            grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
+            echo '```'
+            echo '### Tail'
+            echo '```'
+            tail -n 30 /tmp/build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
