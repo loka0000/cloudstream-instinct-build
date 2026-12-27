@@ -11,6 +11,13 @@ on:
 permissions:
   contents: write
 
+# One run at a time per branch. Every patch arrives twice - once from the push, once from the
+# manual dispatch - and both runs used to commit the renders, so the loser died on a rejected
+# push and looked like a red build. Queued, the second run simply waits its turn.
+concurrency:
+  group: ci4-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   compile:
     runs-on: ubuntu-latest
@@ -117,7 +124,12 @@ jobs:
               echo "renders unchanged since the last run"
             else
               git commit -m "Renders from run $GITHUB_RUN_ID"
-              git push origin HEAD:main
+              # A rejected push is not a failed build: rebase onto whatever landed meanwhile
+              # and try once more.
+              git push origin HEAD:main || {
+                git pull --rebase origin main
+                git push origin HEAD:main
+              }
             fi
           else
             echo "no renders were produced"
