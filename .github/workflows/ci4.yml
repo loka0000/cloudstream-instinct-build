@@ -79,6 +79,24 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
 
+      # The screens, drawn by the same layouts the phone uses. Kept out of the compile gate: a
+      # render that fails must never fail the run, and the tests above already decided the code.
+      - name: Render screens
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          ./gradlew :app:testStableDebugUnitTest -PinstinctRenders --rerun-tasks --no-daemon > /tmp/renders.log 2>&1
+          code=$?
+          echo "render exit code: $code"
+          {
+            echo "### Render result: exit $code"
+            echo '```'
+            grep -E 'FAILED render|tests completed|BUILD ' /tmp/renders.log | head -n 60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
       # The three screens are rendered off the phone by the screenshot test; this puts the PNGs
       # where he can open them without an account or a download.
       - name: Publish renders
