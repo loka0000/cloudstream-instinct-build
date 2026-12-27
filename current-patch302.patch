@@ -3607,7 +3607,7 @@ index 6ff3ab5..797fffb 100644
  
      override fun attachBaseContext(base: Context?) {
 diff --git a/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt b/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt
-index c13b260..4070e52 100644
+index c13b260..dc7c04c 100644
 --- a/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt
 +++ b/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt
 @@ -125,7 +125,10 @@ import com.lagradost.cloudstream3.ui.settings.Globals.updateTv
@@ -3712,7 +3712,7 @@ index c13b260..4070e52 100644
 +                // nothing at all. It says why now.
 +                android.widget.Toast.makeText(
 +                    this,
-+                    R.string.social_empty_link,
++                    R.string.social_share_no_link,
 +                    android.widget.Toast.LENGTH_LONG
 +                ).show()
 +                intent.action = null
@@ -31012,7 +31012,7 @@ index 90eba42..13ece70 100644
 +    <string name="result_offline_cached">هاي نسخة محفوظة: الصفحة زي ما كانت آخر مرة اتفتحت، فالحلقات ممكن تكون قديمة.</string>
  </resources>
 diff --git a/app/src/main/res/values-b+ar/strings.xml b/app/src/main/res/values-b+ar/strings.xml
-index ce0fe89..bf7d52a 100644
+index ce0fe89..80626be 100644
 --- a/app/src/main/res/values-b+ar/strings.xml
 +++ b/app/src/main/res/values-b+ar/strings.xml
 @@ -16,6 +16,7 @@
@@ -31222,7 +31222,7 @@ index ce0fe89..bf7d52a 100644
 +    <string name="install_extension_apk">تثبيت ملف إضافات APK</string>
 +    <string name="social_download_title">تحميل من السوشيال ميديا</string>
 +    <string name="social_size_unknown">الحجم مش معروف</string>
-+    <string name="social_empty_link">المشاركة دي مفيهاش رابط.</string>
++    <string name="social_share_no_link">المشاركة دي مفيهاش رابط.</string>
 +    <string name="social_notify_off">اتحفظ. الإشعارات مقفولة للتطبيق، فمفيش إشعار طلع.</string>
 +    <string name="social_popup_busy">في تحميل لسه شغال في النافذة</string>
 +    <string name="social_link_hint">الصق رابط فيديو من أي موقع مدعوم</string>
@@ -31449,7 +31449,7 @@ index 0000000..f2c30da
 +    <item name="feature_density_reset" type="id" />
 +</resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 8976293..d5e001e 100644
+index 8976293..7f071eb 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -29,6 +29,8 @@
@@ -31660,7 +31660,7 @@ index 8976293..d5e001e 100644
 +    <string name="social_download_title">Download from social media</string>
 +    <!-- A second share while a download is still running in the popup. -->
 +    <string name="social_size_unknown">size unknown</string>
-+    <string name="social_empty_link">That share has no link in it.</string>
++    <string name="social_share_no_link">That share has no link in it.</string>
 +    <string name="social_notify_off">Saved. Notifications are off for this app, so nothing was posted.</string>
 +    <string name="social_popup_busy">A download is still running in the popup</string>
 +    <string name="social_link_hint">Paste a video link from any supported site</string>
