@@ -2,7 +2,7 @@ org.junit.ComparisonFailure: expected:<[البحث يحتاج حرفين على 
 	at org.junit.Assert.assertEquals(Assert.java:117)
 	at org.junit.Assert.assertEquals(Assert.java:146)
 	at com.lagradost.cloudstream3.ui.search.SearchRenderTest.rendersSearchTooShort$lambda$0(SearchRenderTest.kt:291)
-	at com.lagradost.cloudstream3.ui.RenderHarness.attempt(RenderHarness.kt:52)
+	at com.lagradost.cloudstream3.ui.RenderHarness.attempt(RenderHarness.kt:55)
 	at com.lagradost.cloudstream3.ui.search.SearchRenderTest.rendersSearchTooShort(SearchRenderTest.kt:285)
 	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
 	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
