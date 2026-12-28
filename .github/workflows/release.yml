@@ -132,14 +132,31 @@ jobs:
           print("OK: signed with the permanent key")
           PY
 
+      - name: Name the APK after its version
+        id: ver
+        run: |
+          VERSION=$(grep -oE '^val INSTINCT_BUILD = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+')
+          if [ -z "$VERSION" ]; then
+            echo "FAIL: INSTINCT_BUILD not found in app/build.gradle.kts"
+            exit 1
+          fi
+          SRC=$(ls app/build/outputs/apk/stable/release/*.apk | head -1)
+          OUT="app/build/outputs/apk/stable/release/cloudstream-instinct-$VERSION.apk"
+          mv "$SRC" "$OUT"
+          ls -l "$OUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk=cloudstream-instinct-$VERSION.apk" >> "$GITHUB_OUTPUT"
+
       - name: Publish the APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: CloudStream Instinct build ${{ github.run_number }}
+          tag_name: build-${{ steps.ver.outputs.version }}
+          name: CloudStream Instinct ${{ steps.ver.outputs.version }}
           body: |
+            Version: 4.9.1-instinct-${{ steps.ver.outputs.version }}
             Built from: current.patch
             Patch sha256: ${{ steps.patch.outputs.sha }}
+            APK: ${{ steps.ver.outputs.apk }}
             APK sha256: ${{ steps.sig.outputs.apk_sha }}
             Certificate SHA-256: 11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9
-          files: app/build/outputs/apk/stable/release/*.apk
+          files: app/build/outputs/apk/stable/release/cloudstream-instinct-*.apk
