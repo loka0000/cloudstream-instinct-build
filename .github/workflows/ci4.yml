@@ -106,8 +106,12 @@ jobs:
 
       # The three screens are rendered off the phone by the screenshot test; this puts the PNGs
       # where he can open them without an account or a download.
+      # A run that loses the race to push its pictures has not found anything wrong with the code:
+      # the other run's pictures are already there and the next run republishes these. Failing the
+      # run for it made a red run mean "the pictures raced" instead of "the code is wrong".
       - name: Publish renders
         if: always()
+        continue-on-error: true
         run: |
           mkdir -p renders
           find app -path '*reports/renders*' -name '*.png' -exec cp {} renders/ \;
