@@ -13,6 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # The release job applies the newest current-patch*.patch. current.patch used to be the fixed
+      # name for this job; the GitHub upload page would not let that name be restored after the
+      # instinct-18 fix, so the numbered file is the input and current-v18.patch keeps a copy of
+      # the same bytes.
       - name: Apply the newest patch
         id: patch
         run: |
@@ -239,7 +243,7 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: CloudStream Instinct build ${{ github.run_number }}
           body: |
-            Built from: current.patch
+            Built from: the newest current-patch*.patch in the repository
             Patch sha256: ${{ steps.patch.outputs.sha }}
             APK sha256: ${{ steps.sig.outputs.apk_sha }}
             Certificate SHA-256: 11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9
