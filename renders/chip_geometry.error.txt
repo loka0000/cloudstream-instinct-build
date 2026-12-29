@@ -1,0 +1,1 @@
+chipTop=106 chipHeight=120 chipLeft=48 bottomBarTop=106 bottomBarHeight=944 videoBarTop=394 screenHeight=1080
