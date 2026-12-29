@@ -1,1 +1,246 @@
+name: Release APK (signed)
 
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Apply the newest patch
+        id: patch
+        run: |
+          PATCH=$(ls -1 current-patch*.patch | sort -V | tail -n 1)
+          echo "applying $PATCH"
+          ls -l "$PATCH"
+          SHA=$(sha256sum "$PATCH" | cut -d' ' -f1)
+          echo "patch sha256: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          git apply --binary --verbose "$PATCH"
+          echo "changed files: $(git status --porcelain | wc -l)"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Place the signing key
+        run: |
+          mkdir -p "$HOME/work/_temp/keystore"
+          printf '%s' "${{ secrets.KEYSTORE_B64 }}" | base64 -d > "$HOME/work/_temp/keystore/cloudstream.p12"
+          ls -l "$HOME/work/_temp/keystore"
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      # The chip's position can only be proven by rendering it, so the render tests run before the
+      # build and a failure stops the run: no APK leaves here with that test failing or skipped.
+      #
+      # A plain unit-test run comes first, the way ci4 does it. When the render run was the first
+      # Gradle invocation in this job, all 24 rendering tests failed here while the same commit's
+      # ci4 run - which runs the plain tests first - was green. The render run below is still the
+      # gate: it fails the job, and nothing is published unless it passes.
+      #
+      # The summary starts with the tree this job tested, because a green ci4 and a red release on
+      # the same commit is what a tree difference looks like, and a gate that fails for a reason it
+      # cannot name costs another build cycle to diagnose.
+      - name: Render tests
+        run: |
+          set +e
+          ./gradlew :app:testStableDebugUnitTest --no-daemon > /tmp/warmup.log 2>&1
+          echo "warmup exit code: $?"
+          # Robolectric downloads its android-all jar from Maven while the tests run. In this job
+          # that download failed twice in a row - java.io.IOException inside MavenArtifactFetcher,
+          # with the same head commit and the same patch sha256 as the ci4 run that passed - so the
+          # render run is retried when, and only when, the log shows a download failure. A test
+          # failure is never retried: it ends the loop and fails the job on the first attempt.
+          # A green attempt only counts if the tests actually ran: the results directory is cleared
+          # first and the number of executed tests is read back from it. An attempt that exits 0
+          # with no test results is treated as a failure, never as a pass.
+          rm -rf app/build/test-results
+          attempt=1
+          code=1
+          total=0
+          reason=""
+          attempts=""
+          while [ "$attempt" -le 3 ]; do
+            ./gradlew :app:testStableDebugUnitTest -PinstinctRenders --rerun-tasks --no-daemon > "/tmp/renders-$attempt.log" 2>&1
+            code=$?
+            total=$(find app/build/test-results -name 'TEST-*.xml' 2>/dev/null | xargs -r grep -ho 'tests="[0-9]*"' 2>/dev/null | grep -o '[0-9]*' | awk '{s+=$1} END {print s+0}')
+            attempts=$(printf '%s\nattempt %s: gradle exit %s, tests executed %s' "$attempts" "$attempt" "$code" "$total")
+            echo "render attempt $attempt exit code: $code, tests executed: $total"
+            if [ "$code" -eq 0 ] && [ "$total" -gt 0 ]; then
+              reason="attempt $attempt passed with $total tests executed"
+              break
+            fi
+            if [ "$total" -eq 0 ]; then
+              reason="attempt $attempt exited $code with no test results, so it counts as a failure"
+              attempt=$((attempt + 1))
+              sleep 30
+              continue
+            fi
+            if grep -qE 'MavenArtifactFetcher|java\.io\.IOException|Connection reset|Read timed out|Could not (GET|HEAD)' "/tmp/renders-$attempt.log"; then
+              reason="attempt $attempt failed while downloading Robolectric artifacts"
+              attempt=$((attempt + 1))
+              sleep 30
+            else
+              reason="attempt $attempt failed on a test, not on a download, so it is not retried"
+              break
+            fi
+          done
+          cp "/tmp/renders-$attempt.log" /tmp/renders.log 2>/dev/null || cp "/tmp/renders-1.log" /tmp/renders.log 2>/dev/null || true
+          if [ "$code" -eq 0 ] && [ "$total" -gt 0 ]; then code=0; else code=1; fi
+          echo "render exit code: $code"
+          {
+            echo "### Tree this job tested"
+            echo '```'
+            echo "head=$(git rev-parse HEAD)"
+            echo "head subject=$(git log -1 --format=%s)"
+            P=$(ls -1 current-patch*.patch | sort -V | tail -n 1)
+            echo "patch=$P sha256=$(sha256sum "$P" | cut -d' ' -f1)"
+            echo "changed files: $(git status --porcelain | wc -l)"
+            git status --porcelain | head -n 20
+            echo '```'
+            echo "### Render attempts"
+            echo '```'
+            echo "$attempts"
+            echo "final: $reason"
+            echo '```'
+            echo "### Render tests: exit $code"
+            echo '```'
+            grep -E 'FAILED|tests completed|BUILD |PlayerSkipChipRenderTest' /tmp/renders.log | head -n 80
+            echo '```'
+            echo '### Render log tail'
+            echo '```'
+            tail -n 100 /tmp/renders.log
+            echo '```'
+            echo '### Render reports'
+            echo '```'
+            ls -l app/build/reports/renders 2>/dev/null | head -n 40
+            for f in app/build/reports/renders/*.txt; do
+              if [ -f "$f" ]; then echo "== $f"; cat "$f"; fi
+            done | head -n 200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Build the signed stable release
+        env:
+          SIGNING_KEY_ALIAS: cloudstream-instinct
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set +e
+          ./gradlew assembleStableRelease --stacktrace --no-daemon > /tmp/build.log 2>&1
+          code=$?
+          echo "gradle exit code: $code"
+          {
+            echo "### Release build: exit $code"
+            echo "patch sha256: ${{ steps.patch.outputs.sha }}"
+            echo '```'
+            grep -E '^e: |error:|Unresolved reference|Type mismatch|None of the following|Cannot access|overrides nothing|BUILD FAILED' /tmp/build.log | head -n 120
+            echo '```'
+            echo '### Tail'
+            echo '```'
+            tail -n 30 /tmp/build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Check the APK signature
+        id: sig
+        run: |
+          APK=$(ls app/build/outputs/apk/stable/release/*.apk | head -1)
+          ls -l "$APK"
+          APK_SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "apk sha256: $APK_SHA"
+          echo "apk_sha=$APK_SHA" >> "$GITHUB_OUTPUT"
+          python3 - "$APK" <<'PY'
+          import hashlib, struct, sys
+
+          EXPECTED = "11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9"
+
+          data = open(sys.argv[1], "rb").read()
+          eocd = data.rfind(b"PK\x05\x06")
+          if eocd < 0:
+              print("FAIL: no zip end record")
+              sys.exit(1)
+          cd_off = struct.unpack("<I", data[eocd + 16:eocd + 20])[0]
+          if data[cd_off - 16:cd_off] != b"APK Sig Block 42":
+              print("FAIL: no APK signing block, the APK is not signed")
+              sys.exit(1)
+          block_size = struct.unpack("<Q", data[cd_off - 24:cd_off - 16])[0]
+          off = cd_off - block_size - 8 + 8
+          cert = None
+          while off < cd_off - 24:
+              length = struct.unpack("<Q", data[off:off + 8])[0]
+              pair_id = struct.unpack("<I", data[off + 8:off + 12])[0]
+              value = data[off + 12:off + 8 + length]
+              if pair_id in (0x7109871A, 0xF05368C0):
+                  p = 0
+                  signers_len = struct.unpack("<I", value[p:p + 4])[0]
+                  p += 4
+                  s_end = p + signers_len
+                  while p < s_end and cert is None:
+                      slen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4
+                      sdata_end = p + slen
+                      p += 4
+                      dlen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4 + dlen
+                      clen = struct.unpack("<I", value[p:p + 4])[0]
+                      p += 4
+                      c_end = p + clen
+                      while p < c_end:
+                          ln = struct.unpack("<I", value[p:p + 4])[0]
+                          p += 4
+                          der = value[p:p + ln]
+                          p += ln
+                          if cert is None:
+                              cert = der
+                      p = sdata_end
+                  break
+              off += 8 + length
+          if cert is None:
+              print("FAIL: no signing certificate found in the APK")
+              sys.exit(1)
+          digest = hashlib.sha256(cert).hexdigest().upper()
+          fingerprint = ":".join(digest[i:i + 2] for i in range(0, 64, 2))
+          print("certificate SHA-256: " + fingerprint)
+          if fingerprint != EXPECTED:
+              print("FAIL: signed with the wrong key, expected " + EXPECTED)
+              sys.exit(1)
+          print("OK: signed with the permanent key")
+          PY
+
+      # The version in the file name, so he can tell which download is which.
+      - name: Name the APK after the version
+        run: |
+          VERSION=$(grep -oE '^versionName = "[^"]+"' gradle/libs.versions.toml | head -1 | cut -d'"' -f2)
+          BUILD=$(grep -oE '^val INSTINCT_BUILD = [0-9]+' app/build.gradle.kts | head -1 | grep -oE '[0-9]+')
+          APK=$(ls app/build/outputs/apk/stable/release/*.apk | head -1)
+          NEW="app/build/outputs/apk/stable/release/CloudStream-${VERSION}-instinct-${BUILD}.apk"
+          mv "$APK" "$NEW"
+          ls -l "$NEW"
+
+      - name: Publish the APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: CloudStream Instinct build ${{ github.run_number }}
+          body: |
+            Built from: current.patch
+            Patch sha256: ${{ steps.patch.outputs.sha }}
+            APK sha256: ${{ steps.sig.outputs.apk_sha }}
+            Certificate SHA-256: 11:07:E9:98:8D:EB:BE:FB:97:E6:F6:53:B5:08:A1:31:FB:0A:42:9A:A9:A2:87:CD:B8:93:31:C9:19:E4:4E:F9
+          files: app/build/outputs/apk/stable/release/*.apk
