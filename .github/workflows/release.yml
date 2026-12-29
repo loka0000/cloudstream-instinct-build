@@ -64,23 +64,43 @@ jobs:
           # with the same head commit and the same patch sha256 as the ci4 run that passed - so the
           # render run is retried when, and only when, the log shows a download failure. A test
           # failure is never retried: it ends the loop and fails the job on the first attempt.
+          # A green attempt only counts if the tests actually ran: the results directory is cleared
+          # first and the number of executed tests is read back from it. An attempt that exits 0
+          # with no test results is treated as a failure, never as a pass.
+          rm -rf app/build/test-results
           attempt=1
           code=1
+          total=0
+          reason=""
+          attempts=""
           while [ "$attempt" -le 3 ]; do
             ./gradlew :app:testStableDebugUnitTest -PinstinctRenders --rerun-tasks --no-daemon > "/tmp/renders-$attempt.log" 2>&1
             code=$?
-            echo "render attempt $attempt exit code: $code"
-            if [ "$code" -eq 0 ]; then break; fi
+            total=$(find app/build/test-results -name 'TEST-*.xml' 2>/dev/null | xargs -r grep -ho 'tests="[0-9]*"' 2>/dev/null | grep -o '[0-9]*' | awk '{s+=$1} END {print s+0}')
+            attempts="$attempts
+attempt $attempt: gradle exit $code, tests executed $total"
+            echo "render attempt $attempt exit code: $code, tests executed: $total"
+            if [ "$code" -eq 0 ] && [ "$total" -gt 0 ]; then
+              reason="attempt $attempt passed with $total tests executed"
+              break
+            fi
+            if [ "$total" -eq 0 ]; then
+              reason="attempt $attempt exited $code with no test results, so it counts as a failure"
+              attempt=$((attempt + 1))
+              sleep 30
+              continue
+            fi
             if grep -qE 'MavenArtifactFetcher|java\.io\.IOException|Connection reset|Read timed out|Could not (GET|HEAD)' "/tmp/renders-$attempt.log"; then
-              echo "attempt $attempt failed while downloading Robolectric artifacts; retrying"
+              reason="attempt $attempt failed while downloading Robolectric artifacts"
               attempt=$((attempt + 1))
               sleep 30
             else
-              echo "attempt $attempt failed on a test, not on a download; not retrying"
+              reason="attempt $attempt failed on a test, not on a download, so it is not retried"
               break
             fi
           done
           cp "/tmp/renders-$attempt.log" /tmp/renders.log 2>/dev/null || cp "/tmp/renders-1.log" /tmp/renders.log 2>/dev/null || true
+          if [ "$code" -eq 0 ] && [ "$total" -gt 0 ]; then code=0; else code=1; fi
           echo "render exit code: $code"
           {
             echo "### Tree this job tested"
@@ -91,6 +111,11 @@ jobs:
             echo "patch=$P sha256=$(sha256sum "$P" | cut -d' ' -f1)"
             echo "changed files: $(git status --porcelain | wc -l)"
             git status --porcelain | head -n 20
+            echo '```'
+            echo "### Render attempts"
+            echo '```'
+            echo "$attempts"
+            echo "final: $reason"
             echo '```'
             echo "### Render tests: exit $code"
             echo '```'
