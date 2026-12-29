@@ -99,7 +99,11 @@ jobs:
           {
             echo "### Render result: exit $code"
             echo '```'
-            grep -E 'FAILED render|tests completed|BUILD ' /tmp/renders.log | head -n 60
+            grep -E 'FAILED|tests completed|BUILD ' /tmp/renders.log | head -n 80
+            echo '```'
+            echo '### Render log tail'
+            echo '```'
+            tail -n 80 /tmp/renders.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
