@@ -59,8 +59,28 @@ jobs:
           set +e
           ./gradlew :app:testStableDebugUnitTest --no-daemon > /tmp/warmup.log 2>&1
           echo "warmup exit code: $?"
-          ./gradlew :app:testStableDebugUnitTest -PinstinctRenders --rerun-tasks --no-daemon > /tmp/renders.log 2>&1
-          code=$?
+          # Robolectric downloads its android-all jar from Maven while the tests run. In this job
+          # that download failed twice in a row - java.io.IOException inside MavenArtifactFetcher,
+          # with the same head commit and the same patch sha256 as the ci4 run that passed - so the
+          # render run is retried when, and only when, the log shows a download failure. A test
+          # failure is never retried: it ends the loop and fails the job on the first attempt.
+          attempt=1
+          code=1
+          while [ "$attempt" -le 3 ]; do
+            ./gradlew :app:testStableDebugUnitTest -PinstinctRenders --rerun-tasks --no-daemon > "/tmp/renders-$attempt.log" 2>&1
+            code=$?
+            echo "render attempt $attempt exit code: $code"
+            if [ "$code" -eq 0 ]; then break; fi
+            if grep -qE 'MavenArtifactFetcher|java\.io\.IOException|Connection reset|Read timed out|Could not (GET|HEAD)' "/tmp/renders-$attempt.log"; then
+              echo "attempt $attempt failed while downloading Robolectric artifacts; retrying"
+              attempt=$((attempt + 1))
+              sleep 30
+            else
+              echo "attempt $attempt failed on a test, not on a download; not retrying"
+              break
+            fi
+          done
+          cp "/tmp/renders-$attempt.log" /tmp/renders.log 2>/dev/null || cp "/tmp/renders-1.log" /tmp/renders.log 2>/dev/null || true
           echo "render exit code: $code"
           {
             echo "### Tree this job tested"
