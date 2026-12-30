@@ -68,6 +68,15 @@ jobs:
           ./gradlew $TARGETS --stacktrace --no-daemon > /tmp/build.log 2>&1
           code=$?
           echo "gradle exit code: $code"
+          # Robolectric downloads its Android jar from Maven on the runner, and that download drops
+          # now and then: the run then fails with MavenArtifactFetcher in the log while nothing in
+          # the code is wrong. One retry, only on that signature, so a real failure still fails; a
+          # retry that hits the fetcher again goes red instead of looping.
+          if [ $code -ne 0 ] && grep -q 'MavenArtifactFetcher' /tmp/build.log; then
+            echo "robolectric artifact fetch failed, retrying the tests once"
+            ./gradlew $TARGETS --stacktrace --no-daemon > /tmp/build.log 2>&1
+            code=$?
+            echo "gradle exit code after retry: $code"
           {
             echo "### Compile result: exit $code"
             echo "patch sha256: $(sha256sum $(ls -1 current-patch*.patch | sort -V | tail -n 1) | cut -d' ' -f1)"
