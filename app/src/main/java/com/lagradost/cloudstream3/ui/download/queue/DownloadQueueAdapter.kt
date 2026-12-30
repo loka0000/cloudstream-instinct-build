@@ -122,7 +122,7 @@ class DownloadQueueAdapter(val fragment: Fragment) : BaseAdapter<DownloadAdapter
 
             val status = VideoDownloadManager.downloadStatus[queueWrapper.id]
 
-            downloadButton.setOnClickListener { view ->
+            val openActions: (android.view.View) -> Unit = { view ->
                 val episodeCached =
                     getKey<DownloadObjects.DownloadEpisodeCached>(
                         DOWNLOAD_EPISODE_CACHE,
@@ -189,6 +189,11 @@ class DownloadQueueAdapter(val fragment: Fragment) : BaseAdapter<DownloadAdapter
                     }
                 }
             }
+
+            downloadButton.setOnClickListener(openActions)
+            // K3: the row is a focus stop on a remote, so a press on it opens the same actions
+            // its button does instead of doing nothing.
+            downloadChildEpisodeHolder.setOnClickListener(openActions)
 
             downloadButton.resetView()
             downloadButton.setStatus(status)

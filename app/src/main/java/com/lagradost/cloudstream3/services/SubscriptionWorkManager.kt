@@ -35,6 +35,14 @@ const val SUBSCRIPTION_NOTIFICATION_ID = 938712897 // Random unique
 class SubscriptionWorkManager(val context: Context, workerParams: WorkerParameters) :
     CoroutineWorker(context, workerParams) {
     companion object {
+        /** Item 38: the three numbers he can change, with the defaults he asked for. */
+        const val KEY_EPISODE_HOURS = "new_episode_hours"
+        const val DEFAULT_EPISODE_HOURS = 12
+
+        fun episodeHours(context: Context): Int =
+            androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+                .getInt(KEY_EPISODE_HOURS, DEFAULT_EPISODE_HOURS).coerceIn(1, 168)
+
         fun enqueuePeriodicWork(context: Context?) {
             if (context == null) return
 
@@ -43,14 +51,20 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                 .build()
 
             val periodicSyncDataWork =
-                PeriodicWorkRequest.Builder(SubscriptionWorkManager::class.java, 6, TimeUnit.HOURS)
+                PeriodicWorkRequest.Builder(
+                    SubscriptionWorkManager::class.java,
+                    episodeHours(context).toLong(),
+                    TimeUnit.HOURS
+                )
                     .addTag(SUBSCRIPTION_WORK_NAME)
                     .setConstraints(constraints)
                     .build()
 
+            // UPDATE, not KEEP: with KEEP the hours he sets on the new-episode page never took
+            // effect, because the first schedule kept running for ever.
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 SUBSCRIPTION_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 periodicSyncDataWork
             )
 
@@ -131,6 +145,11 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
             PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(context)
             PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(context, false)
 
+            // The bypass pass is not run here. It needs a resumed activity to open its window,
+            // and a worker has none: every challenged site came back a failure, and those hosts
+            // were then written into the persistent managed set, which took their own Cookie and
+            // User-Agent away for every later request. The pass belongs to the app open, where
+            // there is a window to show.
             subscriptions.amap { savedData ->
                 try {
                     val id = savedData.id ?: return@amap null
@@ -173,6 +192,31 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                     )
 
                     if (shouldUpdate) {
+                        // The episode came out whether or not he opens anything, so the library's
+                        // "last episode update" order is stamped here, before the notification and
+                        // the new-episode page decide what to show.
+                        runCatching {
+                            com.lagradost.cloudstream3.utils.SeriesStats.recordEpisodeUpdate(id)
+                        }
+                        // Item 35: the same finding that raises the notification fills the
+                        // new-episode page, so the page and the notification never disagree.
+                        // With the page's switch off nothing is collected, or the stored alerts
+                        // would keep growing with no way to see them.
+                        if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                                com.lagradost.cloudstream3.utils.FeatureFlags.NEW_EPISODES
+                            )
+                        ) {
+                        com.lagradost.cloudstream3.utils.NewEpisodeAlerts.add(
+                            com.lagradost.cloudstream3.utils.NewEpisodeAlerts.Alert(
+                                id = "$id-$latestEpisode",
+                                parentId = id,
+                                title = savedData.name ?: "",
+                                episode = latestEpisode.takeIf { it > 0 },
+                                poster = savedData.posterUrl,
+                                at = System.currentTimeMillis()
+                            )
+                        )
+                        }
                         val updateHeader = savedData.name
                         val updateDescription = txt(
                             R.string.subscription_episode_released,
@@ -204,7 +248,14 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                                 .setLargeIcon(poster)
                                 .build()
 
-                        notificationManager.notify(id, updateNotification)
+                        // The notification follows the same switch as the page it belongs to:
+                        // with NEW_EPISODES off there is no page for it to open.
+                        if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                                com.lagradost.cloudstream3.utils.FeatureFlags.NEW_EPISODES
+                            )
+                        ) {
+                            notificationManager.notify(id, updateNotification)
+                        }
                     }
 
                     // You can probably get some issues here since this is async but it does not matter much.

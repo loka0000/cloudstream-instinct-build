@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.ShowStatus
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.APP_STRING
 import com.lagradost.cloudstream3.syncproviders.AuthData
 import com.lagradost.cloudstream3.syncproviders.AuthLoginPage
 import com.lagradost.cloudstream3.syncproviders.AuthToken
@@ -38,6 +39,7 @@ class MALApi : SyncAPI() {
     override val idPrefix = "mal"
 
     private val key = BuildConfig.MAL_KEY
+    private val secret = BuildConfig.MAL_SECRET
     private val apiUrl = "https://api.myanimelist.net"
     override val hasOAuth2 = true
     override val redirectUrlIdentifier: String? = "mallogin"
@@ -76,6 +78,9 @@ class MALApi : SyncAPI() {
             "$mainUrl/v1/oauth2/token",
             data = mapOf(
                 "client_id" to key,
+                // MAL refuses the exchange without the client secret, either as HTTP Basic or in
+                // the body; the body keeps one code path for the refresh below.
+                "client_secret" to secret,
                 "code" to currentCode,
                 "code_verifier" to payloadData.codeVerifier,
                 "grant_type" to "authorization_code",
@@ -351,11 +356,16 @@ class MALApi : SyncAPI() {
         }
     }
 
+    override fun isConfigured(): Boolean = isKeyPresent(key) && isKeyPresent(secret)
+
     override fun loginRequest(): AuthLoginPage? {
         val codeVerifier = generateCodeVerifier()
         val requestId = ++requestIdCounter
         val codeChallenge = codeVerifier
-        val request = "$mainUrl/v1/oauth2/authorize?response_type=code&client_id=$key&code_challenge=$codeChallenge&state=RequestID$requestId"
+        // MAL matches the redirect it sends back against the one registered for the client, and it
+        // must be the app's own scheme. It was missing from this URL entirely.
+        val redirect = java.net.URLEncoder.encode("$APP_STRING://$redirectUrlIdentifier", "UTF-8")
+        val request = "$mainUrl/v1/oauth2/authorize?response_type=code&client_id=$key&code_challenge=$codeChallenge&redirect_uri=$redirect&state=RequestID$requestId"
         return AuthLoginPage(
             url = request,
             payload = Payload(requestId, codeVerifier).toJson(),
@@ -367,6 +377,7 @@ class MALApi : SyncAPI() {
             "$mainUrl/v1/oauth2/token",
             data = mapOf(
                 "client_id" to key,
+                "client_secret" to secret,
                 "grant_type" to "refresh_token",
                 "refresh_token" to token.refreshToken!!,
             )

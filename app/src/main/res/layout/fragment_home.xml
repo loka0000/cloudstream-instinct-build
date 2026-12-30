@@ -103,6 +103,17 @@
                 app:tint="@color/player_on_button_tv_attr" />
 
             <ImageView
+                android:id="@+id/home_display"
+                android:layout_width="50dp"
+                android:layout_height="match_parent"
+                android:layout_gravity="end"
+                android:background="@drawable/player_button_tv_attr_no_bg"
+                android:contentDescription="@string/display_tab_display"
+                android:padding="10dp"
+                android:src="@drawable/ic_baseline_tune_24"
+                app:tint="@color/player_on_button_tv_attr" />
+
+            <ImageView
                 android:id="@+id/home_preview_search_button"
                 android:layout_width="50dp"
                 android:layout_height="match_parent"
@@ -132,6 +143,20 @@
         </LinearLayout>
     </FrameLayout>
 
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/home_master_recycler"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:descendantFocusability="afterDescendants"
+        android:nextFocusLeft="@id/nav_rail_view"
+        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+        tools:listitem="@layout/homepage_parent"
+        tools:visibility="gone" />
+
+    <!-- Drawn after the list on purpose. The list keeps its header row - the bell and the search
+         field - in the loading and failure states, so it is visible there; the error block has to
+         stay above it, or the list would paint over the error and take the taps meant for Retry.
+         The floating button below is drawn last of all. -->
     <LinearLayout
         android:id="@+id/home_loading_error"
         android:layout_width="match_parent"
@@ -186,16 +211,6 @@
             android:gravity="center"
             android:textColor="?attr/textColor" />
     </LinearLayout>
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/home_master_recycler"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:descendantFocusability="afterDescendants"
-        android:nextFocusLeft="@id/nav_rail_view"
-        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
-        tools:listitem="@layout/homepage_parent"
-        tools:visibility="gone" />
 
     <TextClock
             android:id="@+id/home_clock"

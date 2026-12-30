@@ -123,6 +123,52 @@
 
     </LinearLayout>
 -->
+    <View
+        android:id="@+id/blackout_edit_catcher"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Blackout rectangle: a free black cover he drags over the picture to hide part of it.
+         It is a child of the player root and sits BEFORE piphide, so it draws above the video
+         (everything in this layout does) and below the whole control bar, and hiding the controls
+         cannot hide it because it is not inside piphide. It is below subtitle_holder too, because
+         the subtitles stay readable over it. In edit mode it carries two handles: one to move it,
+         one on its bottom-right corner to set its length and width. -->
+    <FrameLayout
+        android:id="@+id/blackout_rect"
+        android:layout_width="120dp"
+        android:layout_height="60dp"
+        android:background="@drawable/bg_blackout"
+        android:clickable="false"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:layout_gravity="left|top"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <View
+            android:id="@+id/blackout_move_handle"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="top|left"
+            android:layout_margin="3dp"
+            android:background="@drawable/bg_blackout_handle"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <View
+            android:id="@+id/blackout_resize_handle"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="bottom|right"
+            android:layout_margin="3dp"
+            android:background="@drawable/bg_blackout_handle"
+            android:visibility="gone"
+            tools:visibility="visible" />
+    </FrameLayout>
+
+
     <FrameLayout
         android:id="@+id/piphide"
         android:layout_width="match_parent"
@@ -201,6 +247,9 @@
             android:id="@+id/player_video_holder"
             android:layout_width="match_parent"
             android:layout_height="match_parent">
+
+
+
 
 
             <FrameLayout
@@ -627,25 +676,6 @@
             </androidx.constraintlayout.widget.ConstraintLayout>
 
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/skip_chapter_button"
-                style="@style/NiceButton"
-                android:layout_width="150dp"
-                android:layout_height="40dp"
-                android:layout_marginTop="60dp"
-                android:layout_marginEnd="100dp"
-                android:backgroundTint="@color/skipOpTransparent"
-                android:maxLines="1"
-                android:padding="10dp"
-                android:textColor="@color/white"
-                android:visibility="gone"
-                app:cornerRadius="@dimen/rounded_button_radius"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintTop_toTopOf="@+id/player_top_holder"
-                app:strokeColor="@color/white"
-                app:strokeWidth="1dp"
-                tools:text="Skip Opening"
-                tools:visibility="visible" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -711,15 +741,78 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:gravity="center_vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:gravity="bottom"
                 android:orientation="vertical"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toEndOf="parent">
 
+                <LinearLayout
+                    android:id="@+id/player_chip_block"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                <!-- Chapter chip: the skip service's opening is not the intro chip's job, so this one
+                     sits above it in the same ordered block and keeps its own words. -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/skip_chapter_button"
+                    style="@style/NiceButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_gravity="left"
+                    android:layout_marginLeft="16dp"
+                    android:layout_marginBottom="8dp"
+                    android:backgroundTint="@color/player_chip_scrim"
+                    android:maxLines="1"
+                    android:padding="10dp"
+                    android:shadowColor="#CC000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="6"
+                    android:textColor="@color/white"
+                    android:visibility="gone"
+                    app:cornerRadius="@dimen/rounded_button_radius"
+                    app:strokeColor="@color/white"
+                    app:strokeWidth="1dp"
+                    tools:text="Skip Opening"
+                    tools:visibility="visible" />
+
+                <!-- Skip-intro chip: the last thing above the progress bar, so it sits directly
+                     above the bar at the left - his Dec 26 wording, moved down from the top, not into
+                     the row of buttons. The chapter chip, when there is one, sits above it. -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/player_skip_intro_button"
+                    style="@style/NiceButton"
+                    app:icon="@drawable/ic_baseline_skip_next_24"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_gravity="left"
+                    android:layout_marginLeft="16dp"
+                    android:layout_marginBottom="8dp"
+                    android:backgroundTint="@color/player_chip_scrim"
+                    android:maxLines="1"
+                    android:padding="10dp"
+                    android:shadowColor="#CC000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="6"
+                    android:textColor="@color/white"
+                    android:visibility="gone"
+                    app:cornerRadius="@dimen/rounded_button_radius"
+                    app:strokeColor="@color/white"
+                    app:strokeWidth="1dp"
+                    tools:text="Skip intro 1:25"
+                    tools:visibility="visible" />
+
+
                 <androidx.constraintlayout.widget.ConstraintLayout
                     android:id="@+id/player_video_bar"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="40dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:layoutDirection="ltr"
                     android:orientation="horizontal"
                     tools:visibility="visible">
@@ -744,20 +837,17 @@
 
                     <FrameLayout
                         android:id="@+id/previewFrameLayout"
-                        android:layout_width="0dp"
-                        android:layout_height="0dp"
+                        android:layout_width="200dp"
+                        android:layout_height="113dp"
                         android:layout_marginStart="16dp"
                         android:layout_marginEnd="16dp"
                         android:layout_marginBottom="16dp"
                         android:background="@drawable/video_frame"
                         android:visibility="invisible"
                         app:layout_constraintBottom_toTopOf="@+id/exo_progress"
-                        app:layout_constraintDimensionRatio="16:9"
                         app:layout_constraintEnd_toEndOf="parent"
                         app:layout_constraintHorizontal_bias="0.0"
                         app:layout_constraintStart_toStartOf="parent"
-                        app:layout_constraintWidth_default="percent"
-                        app:layout_constraintWidth_percent="0.25"
                         tools:visibility="visible">
 
                         <ImageView
@@ -784,6 +874,45 @@
                         app:scrubber_dragged_size="26dp"
                         app:scrubber_enabled_size="24dp"
                         app:unplayed_color="@color/videoProgress" />
+
+                    <!-- Watched-point marker, drawn over the bar at the configured percentage.
+                         Not clickable and not focusable, so it never takes a touch from the bar. -->
+                    <View
+                        android:id="@+id/watch_point_marker"
+                        android:layout_width="4dp"
+                        android:layout_height="14dp"
+                        android:background="@drawable/bg_watch_point_marker"
+                        android:clickable="false"
+                        android:focusable="false"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone"
+                        app:layout_constraintBottom_toBottomOf="@id/exo_progress"
+                        app:layout_constraintEnd_toEndOf="@id/exo_progress"
+                        app:layout_constraintHorizontal_bias="0.9"
+                        app:layout_constraintStart_toStartOf="@id/exo_progress"
+                        app:layout_constraintTop_toTopOf="@id/exo_progress"
+                        tools:visibility="visible" />
+
+                    <!--
+                        The mark's finger: the mark itself is four dp wide and could not be caught,
+                        so this transparent view rides on the same bias and takes the long press and
+                        the drag. Dragging it sets the watched point for this series alone.
+                    -->
+                    <View
+                        android:id="@+id/watch_point_handle"
+                        android:layout_width="40dp"
+                        android:layout_height="28dp"
+                        android:background="@android:color/transparent"
+                        android:clickable="true"
+                        android:focusable="false"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone"
+                        app:layout_constraintBottom_toBottomOf="@id/exo_progress"
+                        app:layout_constraintEnd_toEndOf="@id/exo_progress"
+                        app:layout_constraintHorizontal_bias="0.9"
+                        app:layout_constraintStart_toStartOf="@id/exo_progress"
+                        app:layout_constraintTop_toTopOf="@id/exo_progress"
+                        tools:visibility="visible" />
 
                     <TextView
                         android:id="@id/exo_duration"
@@ -841,21 +970,25 @@
                         tools:text="-23:20" />
 
                 </androidx.constraintlayout.widget.ConstraintLayout>
+                </LinearLayout>
+
 
                 <HorizontalScrollView
                     android:id="@+id/player_controls_scroll"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="center">
 
+                    <!-- His item 5: the single row that scrolls sideways is back. It was made a
+                         wrapping layout so an arranged strip could grow downwards, and he asked for
+                         the row he knows: one line, swiped left and right. The children stay exactly
+                         where they were, so the lock button still hides its own holder. -->
                     <LinearLayout
                         android:layout_width="wrap_content"
-                        android:layout_height="60dp"
-                        android:gravity="center"
+                        android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:paddingTop="10dp"
                         android:paddingBottom="10dp">
-
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_lock"
                             style="@style/VideoButton"
@@ -903,13 +1036,29 @@
                                 android:id="@+id/player_subtitle_offset_btt"
                                 style="@style/VideoButton"
                                 android:nextFocusLeft="@id/player_speed_btt"
-                                android:nextFocusRight="@id/player_sources_btt"
+                                android:nextFocusRight="@id/player_translate_btt"
                                 android:text="@string/subtitle_offset"
 
                                 android:visibility="gone"
                                 app:icon="@drawable/ic_outline_subtitles_24"
                                 tools:visibility="visible" />
 
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/player_translate_btt"
+                                style="@style/VideoButton"
+                                android:nextFocusLeft="@id/player_subtitle_offset_btt"
+                                android:nextFocusRight="@id/player_sources_btt"
+                                android:text="@string/machine_translate"
+                                android:visibility="gone"
+                                app:icon="@drawable/ic_baseline_language_24"
+                                tools:visibility="visible" />
+
+                            <!-- Left goes to subtitle offset rather than to translate, the same as
+                                 the TV layout: translate is hidden when the pair switch is off. The
+                                 safety does not come from the attribute itself - the framework skips
+                                 an invisible target and falls back to its own geometric search - but
+                                 pointing at a node that is usually there keeps that fallback off the
+                                 path. -->
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/player_sources_btt"
                                 style="@style/VideoButton"
@@ -941,6 +1090,23 @@
                                 app:icon="@drawable/ic_compressor_24" />
 
                             <com.google.android.material.button.MaterialButton
+                                android:id="@+id/player_blackout_btt"
+                                style="@style/VideoButton"
+                                android:layout_height="40dp"
+                                android:text="@string/blackout_bar"
+                                app:icon="@drawable/ic_blackout_24" />
+
+                            <!-- Item 3: how much video is preloaded ahead of the picture. Its
+                                 label is the length he picked, and the value it writes is the same
+                                 preference the settings page keeps, so the two never disagree. -->
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/player_preload_btt"
+                                style="@style/VideoButton"
+                                android:layout_height="40dp"
+                                android:text="@string/player_preload_button_default"
+                                app:icon="@drawable/hourglass_24" />
+
+                            <com.google.android.material.button.MaterialButton
                                 android:id="@+id/player_skip_op"
                                 style="@style/VideoButton"
                                 android:nextFocusLeft="@id/player_sources_btt"
@@ -958,8 +1124,8 @@
                                 app:icon="@drawable/ic_baseline_skip_next_24" />
 
                         </LinearLayout>
-                    </LinearLayout>
                 </HorizontalScrollView>
+
             </LinearLayout>
         </androidx.constraintlayout.widget.ConstraintLayout>
 

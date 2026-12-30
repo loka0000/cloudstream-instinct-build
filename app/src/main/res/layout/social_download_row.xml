@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One video in the folder, as a series page lists its episodes: the picture on the side, the name
+     beside it, and the size and date under the name. The progress bar sits at the bottom of the
+     picture, where it already sits on every card the app draws for something he has started. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="16dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="8dp">
+
+    <FrameLayout
+        android:layout_width="120dp"
+        android:layout_height="68dp"
+        android:background="?attr/primaryGrayBackground">
+
+        <ImageView
+            android:id="@+id/social_row_thumb"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop" />
+
+        <androidx.core.widget.ContentLoadingProgressBar
+            android:id="@+id/social_row_progress"
+            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_gravity="bottom"
+            android:progressBackgroundTint="?attr/primaryGrayBackground"
+            android:progressTint="?attr/white"
+            android:visibility="gone"
+            tools:progress="42"
+            tools:visibility="visible" />
+    </FrameLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/social_row_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="?attr/textColor"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            tools:text="محاضرة الفيزياء - الوحدة الثالثة" />
+
+        <TextView
+            android:id="@+id/social_row_meta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="?attr/grayTextColor"
+            android:textSize="12sp"
+            tools:text="٤٢٫٦ MB · ٢٩‏/١٢‏/٢٠٢٦" />
+    </LinearLayout>
+
+</LinearLayout>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Item 8: a dark base under the player's control row.
+
+  A text shadow gives the words a halo but does nothing for a MaterialButton's icon, and the icons
+  are most of the row. This sits behind the progress bar and the buttons and fades in downwards, so
+  both the words and the icons keep their contrast over a bright frame. Nothing moves: it is a
+  background on a view that was already there.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:centerColor="#59000000"
+        android:endColor="#A6000000"
+        android:startColor="#00000000"
+        android:type="linear" />
+</shape>

@@ -53,6 +53,10 @@ object MainActivityScreen : Screen {
 
     @Composable
     fun githubViewModel(): GithubViewModel? {
+        // U1: this fork is signed with its own key, so the official release asset can never
+        // install over it and the update dialog would only offer a broken install. The check is
+        // stopped here, where the view model is built, instead of in the version name.
+        if (com.lagradost.cloudstream3.utils.InAppUpdater.FORK_HAS_NO_UPDATER) return null
         // By having the ComponentActivity as the owner we can have a singleton viewmodel
         val activity = LocalActivity.current as? ComponentActivity ?: return null
         val settings = rememberAppSettings()

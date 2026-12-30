@@ -32,6 +32,19 @@ import com.lagradost.cloudstream4.state.sortByInt
 import kotlinx.collections.immutable.persistentMapOf
 
 class AccountSelectActivity2 : FragmentActivity(), BiometricCallback {
+
+    /**
+     * The launcher is the first screen a cold start draws, so it has to carry the display-size
+     * scale too: without this the app opened at the device size and shrank a moment later.
+     */
+    override fun attachBaseContext(newBase: android.content.Context) {
+        // Before super and before anything reads the activity's resources:
+        // applyOverrideConfiguration is only accepted until then. The framework re-applies it on
+        // every configuration change, so a rotation keeps the scale without a rebuild.
+        com.lagradost.cloudstream3.utils.DensityScale.applyOverride(this, newBase)
+        super.attachBaseContext(newBase)
+    }
+
     companion object {
         var hasLoggedIn: Boolean = false
         const val IS_FROM_MAIN_ACTIVITY = "isFromMainActivity"

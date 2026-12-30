@@ -124,6 +124,12 @@ import com.lagradost.cloudstream4.compose.TV
 import com.lagradost.cloudstream4.compose.WhiteButton
 import com.lagradost.cloudstream4.compose.WhiteFilterChip
 import com.lagradost.cloudstream4.compose.WhiteIconButton
+import com.lagradost.cloudstream3.ui.settings.ApkUpdater
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.lagradost.cloudstream4.compose.focusOutline
 import com.lagradost.cloudstream4.compose.isLayout
 import com.lagradost.cloudstream4.compose.rounded
@@ -333,6 +339,32 @@ object ExtensionsScreen : Screen {
         val clipboard = LocalClipboard.current
 
         var extraDialog by remember { mutableStateOf(false) }
+
+        // Item 22: install the extensions APK that has already been built. He picks the file and
+        // the app hands it to the system installer.
+        val installContext = LocalContext.current
+        val apkPicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val apk = withContext(Dispatchers.IO) {
+                    try {
+                        val out = File.createTempFile("extensions", ".apk", installContext.cacheDir)
+                        installContext.contentResolver.openInputStream(uri)?.use { input ->
+                            out.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        out
+                    } catch (t: Throwable) {
+                        null
+                    }
+                }
+                if (apk != null) {
+                    ApkUpdater.openApk(installContext, apk)
+                }
+            }
+        }
+
         if (!state.searchPlugins) {
             if (isLayout(TV)) {
                 WhiteIconButton(
@@ -371,6 +403,12 @@ object ExtensionsScreen : Screen {
                     openRepositoryDialog(clipboard = clipboard, onAction = onAction)
                     extraDialog = false
                 }
+            })
+            DropdownMenuItem(text = {
+                Text(text = stringResource(R.string.install_extension_apk))
+            }, onClick = {
+                extraDialog = false
+                apkPicker.launch("application/vnd.android.package-archive")
             })
             DropdownMenuItem(text = {
                 Text(text = stringResource(R.string.category_provider_test))
@@ -650,14 +688,10 @@ object ExtensionsScreen : Screen {
                             modifier = Modifier
                                 .animateItem()
                                 .graphicsLayer { alpha = itemAlpha.value },
-                            onClick = if (state.pluginFilter.repository != null) {
-                                null
-                            } else {
-                                {
-                                    onAction(SelectPlugin(plugin.uuid))
-                                    highLightState.value = plugin.uuid
-                                }
-                            }
+                            // A tap on the card opens the plugin's own dialog in every state,
+                            // filtered or not: the Plugin composable falls back to that when the
+                            // handler is null, and SelectPlugin only re-filters the list.
+                            onClick = null,
                         )
                     }
                 }

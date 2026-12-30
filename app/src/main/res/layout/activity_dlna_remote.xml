@@ -1,0 +1,283 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The remote for a DLNA session. Same controls as the Chromecast remote, addressed through the
+  renderer instead of the Cast session: everything shown here is read back from the television.
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/dlna_remote_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/primaryBlackBackground"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+    <TextView
+        android:id="@+id/dlna_remote_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:textColor="?attr/textColor"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        tools:text="Series name" />
+
+    <TextView
+        android:id="@+id/dlna_remote_device"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:alpha="0.7"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="?attr/textColor"
+        android:textSize="12sp"
+        tools:text="Living room TV" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/dlna_remote_position"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp"
+            tools:text="12:34" />
+
+        <SeekBar
+            android:id="@+id/dlna_remote_seek"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:max="1000" />
+
+        <TextView
+            android:id="@+id/dlna_remote_duration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:minWidth="48dp"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp"
+            tools:text="45:00" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/dlna_remote_back_60"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_back_minute"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/dlna_remote_back_10"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_back_ten"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp" />
+
+        <ImageButton
+            android:id="@+id/dlna_remote_play_pause"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/remote_play_pause"
+            android:src="@drawable/ic_baseline_play_arrow_24"
+            app:tint="?attr/textColor" />
+
+        <TextView
+            android:id="@+id/dlna_remote_forward_10"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_forward_ten"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/dlna_remote_forward_60"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_forward_minute"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/dlna_remote_previous"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:visibility="gone"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_previous"
+            android:textColor="?attr/textColor"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/dlna_remote_next"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:visibility="gone"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:text="@string/remote_next"
+            android:textColor="?attr/textColor"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/dlna_remote_stop"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="4dp"
+        android:background="?android:attr/selectableItemBackground"
+        android:gravity="center"
+        android:text="@string/remote_stop"
+        android:textColor="?attr/textColor"
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/dlna_remote_volume_down"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cast_volume_down"
+            android:src="@drawable/ic_baseline_volume_down_24"
+            app:tint="?attr/textColor" />
+
+        <TextView
+            android:id="@+id/dlna_remote_volume"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:textColor="?attr/textColor"
+            android:textSize="13sp"
+            tools:text="Volume 40%" />
+
+        <ImageButton
+            android:id="@+id/dlna_remote_volume_up"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cast_volume_up"
+            android:src="@drawable/ic_baseline_volume_up_24"
+            app:tint="?attr/textColor" />
+
+        <!-- The two dB buttons: only a set with a volume under its own steps has them, and they
+             are hidden until the set answers that it does. -->
+        <ImageButton
+            android:id="@+id/dlna_remote_db_down"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/dlna_volume_db_down"
+            android:src="@drawable/baseline_remove_24"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/dlna_remote_db_up"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/dlna_volume_db_up"
+            android:src="@drawable/ic_baseline_add_24"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/dlna_remote_mute"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/remote_mute"
+            android:src="@drawable/ic_baseline_volume_mute_24"
+            app:tint="?attr/textColor" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <CheckBox
+            android:id="@+id/dlna_remote_attenuation_toggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/cast_attenuation"
+            android:textColor="?attr/textColor" />
+
+        <SeekBar
+            android:id="@+id/dlna_remote_attenuation_seek"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:max="100" />
+
+        <TextView
+            android:id="@+id/dlna_remote_attenuation_level"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="44dp"
+            android:gravity="end"
+            android:textColor="?attr/textColor"
+            android:textSize="12sp"
+            tools:text="50%" />
+    </LinearLayout>
+    </LinearLayout>
+</ScrollView>

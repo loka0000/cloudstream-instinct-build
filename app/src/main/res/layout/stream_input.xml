@@ -51,8 +51,7 @@
             android:layout_marginTop="10dp"
             android:text="@string/hls_playlist"
             android:textColor="?attr/textColor"
-            android:textSize="16sp"
-            android:visibility="invisible" />
+            android:textSize="16sp" />
     </LinearLayout>
 
 

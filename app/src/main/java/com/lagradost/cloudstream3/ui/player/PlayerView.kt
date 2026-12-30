@@ -63,7 +63,9 @@ import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.utils.AppContextUtils
 import com.lagradost.cloudstream3.utils.AppContextUtils.requestLocalAudioFocus
+import com.lagradost.cloudstream3.utils.AppContextUtils.watchedPercentage
 import com.lagradost.cloudstream3.utils.DataStoreHelper
+import com.lagradost.cloudstream3.utils.FeatureFlags
 import com.lagradost.cloudstream3.utils.UIHelper.hideKeyboard
 import com.lagradost.cloudstream3.utils.UIHelper.hideSystemUI
 import com.lagradost.cloudstream3.utils.UIHelper.popCurrentPage
@@ -118,6 +120,7 @@ class PlayerView @JvmOverloads constructor(
         fun nextEpisode() {}
         fun prevEpisode() {}
         fun playerPositionChanged(position: Long, duration: Long) {}
+        fun playbackReachedWatchedPoint(position: Long, duration: Long) {}
         fun playerStatusChanged() {}
         fun playerDimensionsLoaded(width: Int, height: Int) {}
         fun subtitlesChanged() {}
@@ -186,6 +189,10 @@ class PlayerView @JvmOverloads constructor(
     /** The Media3/ExoPlayer [androidx.media3.ui.PlayerView] widget. */
     var exoPlayerView: androidx.media3.ui.PlayerView? = null
     var piphide: FrameLayout? = null
+
+    /** The blackout cover, which lives outside piphide and has to be taken down by hand in PiP. */
+    private var blackoutCover: View? = null
+
     var subtitleHolder: FrameLayout? = null
     internal var playerRew: View? = null
     internal var playerFfwd: View? = null
@@ -239,6 +246,7 @@ class PlayerView @JvmOverloads constructor(
         exoPosition = root.findViewById(R.id.exo_position)
         exoRewText = root.findViewById(R.id.exo_rew_text)
         piphide = root.findViewById(R.id.piphide)
+        blackoutCover = root.findViewById(R.id.blackout_rect)
         playerBuffering = root.findViewById(R.id.player_buffering)
         playerCenterMenu = root.findViewById(R.id.player_center_menu)
         playerFfwd = root.findViewById(R.id.player_ffwd)
@@ -277,7 +285,7 @@ class PlayerView @JvmOverloads constructor(
             requestedListeningPercentages = listOf(
                 SKIP_OP_VIDEO_PERCENTAGE,
                 PRELOAD_NEXT_EPISODE_PERCENTAGE,
-                NEXT_WATCH_EPISODE_PERCENTAGE,
+                context?.watchedPercentage() ?: NEXT_WATCH_EPISODE_PERCENTAGE,
                 UPDATE_SYNC_PROGRESS_PERCENTAGE,
             ),
         )
@@ -379,7 +387,9 @@ class PlayerView @JvmOverloads constructor(
 
             playerPausePlay?.setOnClickListener {
                 scheduleAutoHide()
-                if (currentPlayerStatus == CSPlayerLoading.IsEnded && isLayout(PHONE)) {
+                // P4: an ended player ignores PlayPauseToggle, so the restart belongs to every
+                // layout, not only the phone.
+                if (currentPlayerStatus == CSPlayerLoading.IsEnded) {
                     player.handleEvent(CSPlayerEvent.Restart, PlayerEventSource.UI)
                 } else {
                     player.handleEvent(CSPlayerEvent.PlayPauseToggle, PlayerEventSource.UI)
@@ -404,6 +414,10 @@ class PlayerView @JvmOverloads constructor(
                     settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
                 cs3.simpleCacheSize =
                     settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
+                // Item 20: with the buffer kept, "automatic" means a real disk buffer instead of none.
+                if (cs3.simpleCacheSize <= 0L && FeatureFlags.isOn(FeatureFlags.PLAYER_BUFFER)) {
+                    cs3.simpleCacheSize = 500L * 1024L * 1024L
+                }
                 cs3.videoBufferMs =
                     settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
             } catch (e: Exception) {
@@ -501,6 +515,9 @@ class PlayerView @JvmOverloads constructor(
             if (isInPictureInPictureMode) {
                 // Hide the full-screen UI (controls, etc.) while in picture-in-picture mode.
                 piphide?.isVisible = false
+                // The cover is outside piphide, and the button that takes it down goes with the
+                // controls: left up, it drew a black bar over the mini player with no way out.
+                blackoutCover?.isVisible = false
                 pipReceiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
                         if (ACTION_MEDIA_CONTROL != intent.action) return
@@ -523,6 +540,12 @@ class PlayerView @JvmOverloads constructor(
             } else {
                 // Restore the full-screen UI.
                 piphide?.isVisible = true
+                // Read the flag, not what the view looked like on the way in: an episode change
+                // in the mini window turns the cover off while PiP is up, and a saved view state
+                // would put a black bar back on a video he switched it off for.
+                if (com.lagradost.cloudstream3.utils.DataStoreHelper.blackoutEnabled) {
+                    blackoutCover?.isVisible = true
+                }
                 callbacks?.exitedPipMode()
                 pipReceiver?.let {
                     // Prevents java.lang.IllegalArgumentException: Receiver not registered
@@ -584,7 +607,9 @@ class PlayerView @JvmOverloads constructor(
             playerPausePlayHolderHolder?.isVisible = true
             playerBuffering?.isVisible = false
 
-            if (isPlaying == CSPlayerLoading.IsEnded && isLayout(PHONE)) {
+            // An ended video shows replay everywhere: on the television the same button now
+            // restarts it, so a play icon would say the wrong thing.
+            if (isPlaying == CSPlayerLoading.IsEnded) {
                 playerPausePlay?.setImageResource(R.drawable.ic_baseline_replay_24)
             } else if (wasPlaying != isPlaying) {
                 playerPausePlay?.setImageResource(
@@ -750,6 +775,35 @@ class PlayerView @JvmOverloads constructor(
         if (showToast) showToast(resize.nameRes, Toast.LENGTH_SHORT)
     }
 
+    /**
+     * Puts the app's own resize mode back on the player view.
+     *
+     * Needed after a pinch: the gesture helper switches the surface to RESIZE_MODE_ZOOM to make
+     * room for the zoom, and without this the picture stayed cropped even after he zoomed back to
+     * where he started, which reads as the video's shape changing under him.
+     */
+    fun reapplyResizeMode() {
+        val mode = when (PlayerResize.entries.getOrNull(resizeMode) ?: PlayerResize.Fit) {
+            PlayerResize.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            PlayerResize.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            PlayerResize.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
+        if (exoPlayerView?.resizeMode != mode) exoPlayerView?.resizeMode = mode
+    }
+
+    /** Applies a resize mode without touching the stored global preference. */
+    fun applyResizeMode(resize: Int) {
+        if (resizeMode == resize) return
+        gestureHelper.clearZoomState()
+        resizeMode = resize
+        exoPlayerView?.resizeMode =
+            when (PlayerResize.entries.getOrNull(resize) ?: PlayerResize.Fit) {
+                PlayerResize.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                PlayerResize.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                PlayerResize.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            }
+    }
+
     /** Orientation */
 
     /**
@@ -808,6 +862,7 @@ class PlayerView @JvmOverloads constructor(
                 position = event.toMs,
                 duration = event.durationMs
             )
+            is PlaybackWatchedEvent -> callbacks?.playbackReachedWatchedPoint(event.position, event.duration)
             is VideoEndedEvent -> {
                 // Only play next episode if autoplay is on (default).
                 val ctx = context

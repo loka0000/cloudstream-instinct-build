@@ -1,3 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <cloud-backup>
+        <!-- A cf_clearance is a credential: it never goes into a cloud backup. -->
+        <exclude domain="sharedpref" path="cloudflare_state.xml" />
+        <exclude domain="root" path="app_webview/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="cloudflare_state.xml" />
+        <exclude domain="root" path="app_webview/" />
+    </device-transfer>
 </data-extraction-rules>

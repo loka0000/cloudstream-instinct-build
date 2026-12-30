@@ -38,6 +38,9 @@ import java.io.IOException
 import java.io.InputStreamReader
 
 object InAppUpdater {
+    /** True for this fork: the official updater must never fire. */
+    val FORK_HAS_NO_UPDATER = true
+
     private const val GITHUB_USER_NAME = "recloudstream"
     private const val GITHUB_REPO = "cloudstream"
 
@@ -250,6 +253,9 @@ object InAppUpdater {
     suspend fun Activity.runAutoUpdate(
         checkAutoUpdate: Boolean = true, installPrerelease: Boolean = false
     ): Boolean {
+        // This fork is signed with its own key, so an official APK can never install over it, and
+        // uninstalling first costs him his library. There is no update to offer here, ever.
+        if (FORK_HAS_NO_UPDATER) return false
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(this)
         val autoUpdateEnabled =
             settingsManager.getBoolean(getString(R.string.auto_update_key), true)

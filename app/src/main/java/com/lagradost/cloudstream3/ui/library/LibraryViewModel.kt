@@ -26,6 +26,10 @@ enum class ListSorting(@StringRes val stringRes: Int) {
     AlphabeticalZ(R.string.sort_alphabetical_z),
     ReleaseDateNew(R.string.sort_release_date_new),
     ReleaseDateOld(R.string.sort_release_date_old),
+
+    /** His two orders: what he watched last, and what got a new episode last. */
+    LastWatchedNew(R.string.sort_last_watched_new),
+    LastEpisodeUpdateNew(R.string.sort_last_episode_update_new),
 }
 
 const val LAST_SYNC_API_KEY = "last_sync_api"

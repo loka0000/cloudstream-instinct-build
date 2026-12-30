@@ -6,6 +6,9 @@
     android:layout_height="wrap_content"
     android:orientation="vertical">
 
+    <!-- Focusable on purpose: it carries the same listener the phone's row title has, which opens
+         the row's sheet, and a listener alone only makes a view clickable, never focusable, so a
+         remote could not reach it at all. -->
     <TextView
         android:id="@+id/home_child_more_info"
         style="@style/WatchHeaderText"
@@ -13,15 +16,27 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="@dimen/navbar_width"
         android:layout_marginEnd="0dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="@drawable/outline_drawable"
+        android:nextFocusDown="@id/home_child_recyclerview"
+        android:nextFocusLeft="@id/nav_rail_view"
+        android:nextFocusRight="@id/home_child_recyclerview"
         android:padding="12dp"
         tools:text="Trending" />
 
+    <!-- focusable="false" on purpose: a row whose provider came back with nothing is still
+         submitted (the adapter sorts empty rows last, it does not drop them), so this list can be
+         on screen with no children. With afterDescendants the list itself may then take the
+         highlight, and the row's title points DOWN at it, which parks the highlight on a list with
+         nothing in it to draw. The cards keep their own focus; only the empty list is excluded. -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/home_child_recyclerview"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:clipToPadding="false"
         android:descendantFocusability="afterDescendants"
+        android:focusable="false"
         android:nextFocusUp="@id/home_child_more_info"
         android:orientation="horizontal"
         android:paddingStart="8dp"

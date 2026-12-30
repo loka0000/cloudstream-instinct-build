@@ -6,9 +6,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.DialogInterface
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.Log
 import android.util.Rational
 import android.widget.FrameLayout
@@ -91,6 +95,8 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.CustomDecoder.Companion.fixSubtitleAlignment
 import com.lagradost.cloudstream3.ui.player.live.LiveHelper
 import com.lagradost.cloudstream3.ui.player.live.PREFERRED_LIVE_OFFSET
+import com.lagradost.cloudstream3.ui.player.translation.MachineBlock
+import com.lagradost.cloudstream3.ui.player.translation.MachineSubtitleTranslator
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
@@ -101,9 +107,11 @@ import com.lagradost.cloudstream3.utils.AppContextUtils.setDefaultFocus
 import com.lagradost.cloudstream3.utils.CLEARKEY_DRM_UUID
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
+import com.lagradost.cloudstream3.utils.AppContextUtils.watchedPercentageFor
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
 import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.FeatureFlags
 import com.lagradost.cloudstream3.utils.ExtractorLinkPlayList
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.PLAYREADY_DRM_UUID
@@ -135,6 +143,9 @@ const val toleranceBeforeUs = 300_000L
  * seek position, in microseconds. Must be non-negative.
  */
 const val toleranceAfterUs = 300_000L
+
+/** How much of the caption colour machine text keeps, out of 255. */
+private const val MACHINE_TEXT_ALPHA = 150
 
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
@@ -548,6 +559,42 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    /**
+     * Machine Arabic translation of the selected subtitle track, when the user turned it on.
+     * Set by the player screen; the cue output below only reads it.
+     */
+    var machineSubtitles: MachineSubtitleTranslator? = null
+        set(value) {
+            val previous = field
+            field = value
+            if (value != null) {
+                CustomDecoder.machineSink = value
+            } else if (CustomDecoder.machineSink === previous) {
+                // A teardown only clears the sink it set, never a newer player's.
+                CustomDecoder.machineSink = null
+            }
+        }
+
+    /** One obvious difference for machine text: the caption colour he picked, dimmed. */
+    private fun dimMachineText(block: MachineBlock, style: SaveCaptionStyle): CharSequence {
+        val dimmed = Color.argb(
+            MACHINE_TEXT_ALPHA,
+            Color.red(style.foregroundColor),
+            Color.green(style.foregroundColor),
+            Color.blue(style.foregroundColor)
+        )
+        return SpannableString(block.text).apply {
+            block.translatedRanges.forEach { range ->
+                setSpan(
+                    ForegroundColorSpan(dimmed),
+                    range.first,
+                    range.last + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
+    }
+
     private var currentSubtitleOffset: Long = 0
 
     override fun setSubtitleOffset(offset: Long) {
@@ -599,7 +646,21 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    /**
+     * The series this episode belongs to, when it belongs to one.
+     *
+     * Told to the player by the screen that starts it, because the player is handed a link and an
+     * episode and has no idea which series either belongs to. Null for a film or a lone video,
+     * which have nothing to remember a watched point against.
+     */
+    var watchedSeriesKey: String? = null
+
+    private val watchedProgressHandler = Handler(Looper.getMainLooper())
+    private var watchedProgressPoll: Runnable? = null
+
     private fun releasePlayer(saveTime: Boolean = true) {
+        watchedProgressPoll?.let { watchedProgressHandler.removeCallbacks(it) }
+        watchedProgressPoll = null
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
         if (saveTime)
@@ -852,10 +913,14 @@ class CS3IPlayer : IPlayer {
         private fun getCache(context: Context, cacheSize: Long): SimpleCache? {
             return try {
                 val databaseProvider = StandaloneDatabaseProvider(context)
+                val cacheDir = File(context.cacheDir, "exoplayer")
+                // Item 20: the buffer is kept, so leaving the player and coming back is instant.
+                // With the switch off it is wiped as before.
+                if (!FeatureFlags.isOn(FeatureFlags.PLAYER_BUFFER)) {
+                    deleteFileOnExit(cacheDir) // Ensures always fresh file
+                }
                 SimpleCache(
-                    File(
-                        context.cacheDir, "exoplayer"
-                    ).also { deleteFileOnExit(it) }, // Ensures always fresh file
+                    cacheDir,
                     LeastRecentlyUsedCacheEvictor(cacheSize),
                     databaseProvider
                 )
@@ -1223,12 +1288,18 @@ class CS3IPlayer : IPlayer {
                             }
 
                             val combinedCueText = buffer.toString()
+                            // Machine Arabic, when it is on and already has an answer for this
+                            // block. A block with no answer draws exactly as it would without it.
+                            val machineText = machineSubtitles?.translatedBlock(combinedCueText)
 
                             // Use the style of the first entry as the base
                             entries
                                 .firstOrNull()
                                 ?.buildUpon()
-                                ?.setText(combinedCueText)
+                                ?.setText(
+                                    machineText?.let { dimMachineText(it, style) }
+                                        ?: combinedCueText
+                                )
                                 ?.fixSubtitleAlignment()
                                 ?.applyStyle(style)
                                 ?.build()
@@ -1506,7 +1577,46 @@ class CS3IPlayer : IPlayer {
 
             LiveHelper.registerPlayer(exoPlayer)
 
-            exoPlayer?.addListener(object : Player.Listener {
+            val watchedPlayer = exoPlayer ?: return
+            val watchedGate = PlaybackWatchedGate()
+            // The series' own watched point when it has one: the mark on the bar is his to place
+            // per series, and this is the same number the mark is drawn at. Read on every sample
+            // rather than once, so moving the mark mid-episode counts for this episode too and not
+            // only for the next one.
+            fun watchedThreshold() = context.watchedPercentageFor(watchedSeriesKey)
+            var completed = false
+            fun sampleWatchedProgress(reachedEnd: Boolean = false) {
+                // The switch is about the behaviour, not about the marker: with it off an episode
+                // is not marked watched by progress at all, which is what he turns off.
+                if (!com.lagradost.cloudstream3.utils.FeatureFlags.isOn(com.lagradost.cloudstream3.utils.FeatureFlags.WATCH_POINT)) return
+                if (completed || watchedPlayer !== exoPlayer || watchedPlayer.isCurrentMediaItemLive ||
+                    watchedPlayer.isPlayingAd
+                ) return
+                val position = watchedPlayer.contentPosition
+                val duration = watchedPlayer.contentDuration
+                if (watchedGate.sample(position, duration, watchedThreshold(), reachedEnd)) {
+                    completed = true
+                    event(PlaybackWatchedEvent(position, duration))
+                }
+            }
+            val poll = object : Runnable {
+                override fun run() {
+                    if (watchedPlayer !== exoPlayer || !watchedPlayer.isPlaying || completed) return
+                    sampleWatchedProgress()
+                    if (!completed) watchedProgressHandler.postDelayed(this, 500L)
+                }
+            }
+            watchedProgressPoll = poll
+
+            watchedPlayer.addListener(object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    // Do not compare a pre-seek position with the post-seek position.
+                    watchedGate.discontinuity()
+                }
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
@@ -1551,6 +1661,9 @@ class CS3IPlayer : IPlayer {
                 // fixme: Use onPlaybackStateChanged(int) and onPlayWhenReadyChanged(boolean, int) instead.
                 @Suppress("OVERRIDE_DEPRECATION")
                 override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) {
+                    // The poll stops as soon as playback does, so the end of the file is sampled
+                    // here. An episode resumed at or past the watched point only finishes now.
+                    if (playbackState == Player.STATE_ENDED) sampleWatchedProgress(reachedEnd = true)
                     exoPlayer?.let { exo ->
                         event(
                             StatusEvent(
@@ -1576,6 +1689,8 @@ class CS3IPlayer : IPlayer {
 
 
                     if (playWhenReady) {
+                        // Sample before autoplay releases this player (also supports a 100% setting).
+                        if (playbackState == Player.STATE_ENDED) sampleWatchedProgress()
                         when (playbackState) {
                             Player.STATE_READY -> {
 
@@ -1647,7 +1762,9 @@ class CS3IPlayer : IPlayer {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     super.onIsPlayingChanged(isPlaying)
+                    watchedProgressHandler.removeCallbacks(poll)
                     if (isPlaying) {
+                        if (!completed) poll.run()
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
                     }
@@ -1661,6 +1778,7 @@ class CS3IPlayer : IPlayer {
                         }
 
                         Player.STATE_ENDED -> {
+                            sampleWatchedProgress()
                             // Only play next episode if autoplay is on (default)
                             if (PreferenceManager.getDefaultSharedPreferences(context)
                                     ?.getBoolean(

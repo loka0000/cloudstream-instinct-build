@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.utils.DataStore.getKeys
 import com.lagradost.cloudstream3.utils.DataStore.removeKey
 import com.lagradost.cloudstream3.utils.DataStore.removeKeys
 import com.lagradost.cloudstream3.utils.DataStore.setKey
+import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.ImageLoader.buildImageLoader
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -84,6 +85,34 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         }
 
         AppDebug.isDebug = BuildConfig.DEBUG
+
+        // The blackout rectangle is a per-playback tool. Its geometry is remembered, but being
+        // switched on never survives the process: after a crash or a kill it must start hidden.
+        DataStoreHelper.blackoutEnabled = false
+
+        // Which activity is really in front, so a challenge window never lands on a paused one.
+        runCatching { com.lagradost.cloudstream3.network.VisibleActivity.install(this) }
+
+        // What the posters show is loaded once, here, off the main thread: the episode counts, the
+        // alert list and the download counts. Read on the binding thread they were disk work while
+        // the grid scrolled, and a card bound before the first scan kept a zero.
+        runCatching { com.lagradost.cloudstream3.utils.SeriesStats.warm() }
+
+        // The clearances go back into the shared cookie store before anything can request, so a
+        // site that was passed last time is passed again without a window. Nothing is restored
+        // when the feature is off.
+        if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                com.lagradost.cloudstream3.utils.FeatureFlags.CLOUDFLARE_CHECK
+            )
+        ) {
+            // Off the main thread: the store's first call, one read and write per host and a
+            // synchronous flush are not work for the thread that is starting the app.
+            Thread {
+                runCatching {
+                    com.lagradost.cloudstream3.network.CloudflareClearanceStore.restoreOnce()
+                }
+            }.start()
+        }
     }
 
     override fun attachBaseContext(base: Context?) {

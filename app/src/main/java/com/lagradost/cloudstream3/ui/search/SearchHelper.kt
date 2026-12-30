@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.ui.download.DownloadClickEvent
 import com.lagradost.cloudstream3.ui.result.START_ACTION_LOAD_EP
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadSearchResult
 import com.lagradost.cloudstream3.utils.DataStoreHelper
+import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
 
 object SearchHelper {
@@ -18,6 +19,21 @@ object SearchHelper {
         val card = callback.card
         when (callback.action) {
             SEARCH_ACTION_LOAD -> {
+                // The social folder is not a provider result: there is no page behind "social" to
+                // load, so tapping the card opened a result page that could only fail. It opens
+                // the folder screen instead, from home as it already did from the library.
+                if (com.lagradost.cloudstream3.utils.social.SocialFolderItem.isFolder(card.url)) {
+                    if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                            com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+                        )
+                    ) {
+                        activity?.navigate(
+                            R.id.action_navigation_global_to_navigation_social_download,
+                            android.os.Bundle()
+                        )
+                    }
+                    return
+                }
                 loadSearchResult(card)
             }
 

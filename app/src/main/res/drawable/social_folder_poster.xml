@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The social folder's poster: a folder with a video dropping into it, drawn bold enough to read
+     at the size a card actually draws it. It replaces the app's 24dp folder glyph, which filled a
+     card as a dark blob and said nothing about what the card opens. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="300dp"
+    android:height="450dp"
+    android:viewportWidth="300"
+    android:viewportHeight="450">
+
+    <path android:pathData="M0,0h300v450h-300z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="0"
+                android:endY="450"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF1B3A66" />
+                <item android:offset="0.5" android:color="#FF12233D" />
+                <item android:offset="1" android:color="#FF0A1220" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- the folder body, wide and bright enough to read at 114dp -->
+    <path
+        android:fillColor="#FF3E7BC4"
+        android:pathData="M46,214 L118,214 L134,232 L254,232 A16,16 0 0 1 270,248 L270,348 A16,16 0 0 1 254,364 L46,364 A16,16 0 0 1 30,348 L30,230 A16,16 0 0 1 46,214 Z" />
+    <path
+        android:fillColor="#FF2E5F9E"
+        android:pathData="M30,252 L270,252 L270,348 A16,16 0 0 1 254,364 L46,364 A16,16 0 0 1 30,348 Z" />
+
+    <!-- the download arrow, dropping into it -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M132,96 L168,96 L168,170 L200,170 L150,236 L100,170 L132,170 Z" />
+
+    <!-- a play mark inside the folder, so it reads as video rather than a file manager -->
+    <path
+        android:fillColor="#FF7FE3FF"
+        android:pathData="M132,282 L132,334 L178,308 Z" />
+</vector>

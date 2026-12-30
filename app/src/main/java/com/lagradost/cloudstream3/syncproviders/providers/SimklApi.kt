@@ -986,6 +986,8 @@ class SimklApi : SyncAPI() {
         ).parsedSafe<Array<MediaObject>>()?.mapNotNull { it.toSyncSearchResult() }
     }
 
+    override fun isConfigured(): Boolean = isKeyPresent(CLIENT_ID) && isKeyPresent(CLIENT_SECRET)
+
     override fun loginRequest(): AuthLoginPage? {
         val lastLoginState = BigInteger(130, SecureRandom()).toString(32)
         val url = "https://simkl.com/oauth/authorize?response_type=code&client_id=$CLIENT_ID&redirect_uri=$APP_STRING://$redirectUrlIdentifier&state=$lastLoginState"

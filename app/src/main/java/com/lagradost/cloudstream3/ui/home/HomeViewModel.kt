@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.mvvm.Resource
@@ -151,6 +152,43 @@ class HomeViewModel : ViewModel() {
     val resumeWatching: LiveData<List<SearchResponse>> = _resumeWatching
     val preview: LiveData<Resource<Pair<Boolean, List<LoadResponse>>>> = _preview
 
+    /**
+     * The social folder's card, or null when the switch is off or there is nothing to name it with.
+     *
+     * His item 6 asks for the folder in the library and in continue-watching, and it had a null
+     * poster and a null id, so it drew the placeholder and carried no numbers.
+     */
+    private fun folderCard(): SearchResponse? {
+        if (!com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+            )
+        ) {
+            return null
+        }
+        val ctx = context ?: return null
+        return com.lagradost.cloudstream3.utils.social.SocialFolderItem.searchCard(
+            ctx.getString(R.string.social_folder_card),
+            com.lagradost.cloudstream3.utils.social.SocialFolderItem.posterUrl(ctx.packageName),
+        )
+    }
+
+    /**
+     * The folder as a continue-watching card, or null when it does not belong in that row.
+     *
+     * His item: an empty folder must not sit in continue-watching, and a long-press on it offers
+     * «مسح», which takes it out of the row. Both are about that row only - the folder stays in the
+     * library and in the watch list, so there is always a way back to it.
+     */
+    private suspend fun continueWatchingFolderCard(): SearchResponse? {
+        val card = folderCard() ?: return null
+        if (com.lagradost.cloudstream3.utils.social.SocialFolderItem.isHiddenFromRow()) return null
+        val ctx = context ?: return null
+        val empty = withContext(Dispatchers.IO) {
+            com.lagradost.cloudstream3.utils.social.SocialDownloader.downloaded(ctx).isEmpty()
+        }
+        return if (empty) null else card
+    }
+
     private fun loadResumeWatching() = viewModelScope.launchSafe {
         val resumeWatchingResult = getResumeWatching()
         if (isLayout(TV) && resumeWatchingResult != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -159,12 +197,21 @@ class HomeViewModel : ViewModel() {
                 activity?.addProgramsToContinueWatching(resumeWatchingResult)
             }
         }
-        resumeWatchingResult?.let {
-            _resumeWatching.postValue(it)
+        resumeWatchingResult?.let { watching ->
+            // The folder goes in continue-watching too: his item 6 asks for it there by name, and it
+            // was only on the watch-list row.
+            val card = continueWatchingFolderCard()
+            // The folder rides along with the series, it does not keep the row alive: folding the
+            // row away clears its series, and appending the folder after that left the row on
+            // screen with nothing in it but the folder. No series in the row, no folder in it.
+            _resumeWatching.postValue(
+                if (card != null && watching.isNotEmpty()) watching + card else watching
+            )
         }
     }
 
     fun loadStoredData(preferredWatchStatus: Set<WatchType>?) = viewModelScope.launchSafe {
+        val folderCard = folderCard()
         val watchStatusIds = withContext(Dispatchers.IO) {
             getAllWatchStateIds()?.map { id ->
                 Pair(id, getResultWatchState(id))
@@ -206,7 +253,18 @@ class HomeViewModel : ViewModel() {
                 .mapNotNull { getBookmarkedData(it.first) }
                 .sortedBy { -it.latestUpdatedTime }
         }
-        _bookmarks.postValue(Pair(true, list))
+        // Item 8 asked for the folder on the downloads page and on home. Home's watch-list row is
+        // the same list the library shows, so the card goes at its end here too, and the click is
+        // answered in SearchHelper because that is where every home card's click ends up.
+        val withFolder = if (folderCard != null && list.isNotEmpty()) list + folderCard else list
+        // The folder is a card at the end of this list, so it must not keep the row alive on its
+        // own: no series in the selected status, no folder either.
+        //
+        // The row itself always shows once there is a status to show. Its chips - watching, planned,
+        // on hold - live inside this row, so tying the row's visibility to the selected list hid
+        // the only control that can pick a different status exactly when the selected one was
+        // empty, and the whole area under the continue-watching row went blank with no way back.
+        _bookmarks.postValue(Pair(true, withFolder))
     }
 
     private var onGoingLoad: Job? = null
@@ -228,6 +286,13 @@ class HomeViewModel : ViewModel() {
     private val _page =
         MutableLiveData<Resource<Map<String, ExpandableHomepageList>>>(Resource.Loading())
     val page: LiveData<Resource<Map<String, ExpandableHomepageList>>> = _page
+
+    /**
+     * The row whose next page just failed. A failed page used to end the row in silence, which reads
+     * as the site having nothing more to give.
+     */
+    private val _pageFailed = MutableLiveData<String?>()
+    val pageFailed: LiveData<String?> = _pageFailed
 
     val lock: MutableSet<String> = mutableSetOf()
 
@@ -266,8 +331,11 @@ class HomeViewModel : ViewModel() {
                     }
                 } else {
                     current.hasNext = false
+                    _pageFailed.postValue(name)
                 }
             }
+            // A page came back, so whatever failed before is answered.
+            _pageFailed.postValue(null)
             _page.postValue(Resource.Success(expandable))
         }
 

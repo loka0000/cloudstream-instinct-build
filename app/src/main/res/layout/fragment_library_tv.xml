@@ -40,9 +40,27 @@
                 android:contentDescription="@string/change_providers_img_des"
                 android:focusable="true"
                 android:nextFocusLeft="@id/navigation_library"
-                android:nextFocusRight="@id/library_sort"
+                android:nextFocusRight="@id/library_social"
                 android:padding="2dp"
                 android:src="@drawable/ic_baseline_extension_24"
+                android:tag="@string/tv_no_focus_tag"
+                app:tint="?attr/textColor" />
+
+            <!-- BLOCKING 1: the phone layout gained this icon and this one did not, so the
+                 whole TV library failed to bind and came up empty. -->
+            <ImageView
+                android:id="@+id/library_social"
+                android:layout_width="25dp"
+                android:layout_height="25dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/social_download_title"
+                android:focusable="true"
+                android:nextFocusLeft="@id/provider_selector"
+                android:nextFocusRight="@id/library_sort"
+                android:padding="1dp"
+                android:src="@drawable/ic_baseline_public_24"
                 android:tag="@string/tv_no_focus_tag"
                 app:tint="?attr/textColor" />
 
@@ -55,7 +73,7 @@
                 android:background="?selectableItemBackgroundBorderless"
                 android:contentDescription="@string/change_providers_img_des"
                 android:focusable="true"
-                android:nextFocusLeft="@id/provider_selector"
+                android:nextFocusLeft="@id/library_social"
                 android:nextFocusRight="@id/list_selector"
                 android:src="@drawable/ic_baseline_sort_24"
                 android:tag="@string/tv_no_focus_tag"
@@ -71,11 +89,42 @@
                 android:contentDescription="@string/change_providers_img_des"
                 android:focusable="true"
                 android:nextFocusLeft="@id/library_sort"
-                android:nextFocusRight="@id/main_search"
+                android:nextFocusRight="@id/library_continue"
                 android:padding="1dp"
                 android:src="@drawable/ic_baseline_filter_list_24"
                 android:tag="@string/tv_no_focus_tag"
                 app:tint="?attr/textColor" />
+
+            <!-- The continue button and the count line: the same two the phone bar carries, at
+                 the television's own size, so the phone binding can bind this layout without a
+                 missing view. -->
+            <ImageView
+                android:id="@+id/library_continue"
+                android:layout_width="25dp"
+                android:layout_height="25dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/library_continue"
+                android:focusable="true"
+                android:nextFocusLeft="@id/list_selector"
+                android:nextFocusRight="@id/library_count"
+                android:padding="1dp"
+                android:src="@drawable/ic_baseline_play_arrow_24"
+                android:tag="@string/tv_no_focus_tag"
+                android:visibility="gone"
+                app:tint="?attr/textColor" />
+
+            <TextView
+                android:id="@+id/library_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:focusable="false"
+                android:textColor="?attr/textColor"
+                android:textSize="14sp"
+                android:visibility="gone" />
 
             <FrameLayout
                 android:layout_width="0dp"

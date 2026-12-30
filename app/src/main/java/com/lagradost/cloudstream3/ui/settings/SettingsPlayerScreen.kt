@@ -78,6 +78,16 @@ object SettingsPlayerScreen : SearchableSettings {
                         onClick = {
                             ChromecastSubtitlesFragment.push(activity, false)
                         }),
+                    // N1: this switch only existed in settings_player.xml, which nothing reads.
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.machineTranslateEnabled,
+                        title = stringResource(R.string.machine_translate_settings),
+                        subtitle = stringResource(R.string.machine_translate_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_language_24),
+                        onValueChanged = { value ->
+                            settings.player.machineTranslateEnabled.set(value)
+                            false
+                        }),
                 ),
             ),
             Preference.PreferenceGroup(
@@ -273,12 +283,6 @@ object SettingsPlayerScreen : SearchableSettings {
                         ).toMap()
                     ),
                     Preference.PreferenceItem.SwitchPreference(
-                        enabled = isLayout(PHONE or EMULATOR),
-                        preference = settings.player.hidePlayerControlNames,
-                        icon = painterResource(R.drawable.visibility_off_24px),
-                        title = stringResource(R.string.hide_player_control_names),
-                    ),
-                    Preference.PreferenceItem.SwitchPreference(
                         preference = settings.player.showName,
                         icon = painterResource(R.drawable.label_24px),
                         title = stringResource(R.string.source_name),
@@ -352,6 +356,34 @@ object SettingsPlayerScreen : SearchableSettings {
                         })
                 )
             ),
+
+            // N1: the watched threshold and the auto-delete switch lived only in
+            // settings_player.xml, so neither could be changed from the settings screen.
+            Preference.PreferenceGroup(
+                title = stringResource(R.string.pref_category_watched),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.SliderPreference(
+                        preference = settings.player.watchedThreshold,
+                        title = stringResource(R.string.watched_threshold_settings),
+                        subtitle = stringResource(R.string.watched_threshold_settings_des),
+                        valueRange = 10..100,
+                        steps = 17,
+                        icon = painterResource(R.drawable.ic_baseline_check_24),
+                        onValueChanged = { value ->
+                            settings.player.watchedThreshold.set(value)
+                            false
+                        }),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.autoDeleteWatchedDownload,
+                        title = stringResource(R.string.auto_delete_watched_download),
+                        subtitle = stringResource(R.string.auto_delete_watched_download_des),
+                        icon = painterResource(R.drawable.ic_baseline_delete_outline_24),
+                        onValueChanged = { value ->
+                            settings.player.autoDeleteWatchedDownload.set(value)
+                            false
+                        }),
+                )
+            )
 
             )
     }

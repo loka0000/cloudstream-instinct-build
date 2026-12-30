@@ -25,6 +25,7 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.AccountManagmentBinding
 import com.lagradost.cloudstream3.databinding.AccountSwitchBinding
 import com.lagradost.cloudstream3.databinding.AddAccountInputBinding
+import com.lagradost.cloudstream3.databinding.DialogAuthPasteBinding
 import com.lagradost.cloudstream3.databinding.DeviceAuthBinding
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.aniListApi
@@ -152,6 +153,41 @@ class SettingsAccount : BasePreferenceFragmentCompat(), BiometricCallback {
         }
 
 
+        /**
+         * The half of a login that happens in the browser and cannot come back on its own: the page
+         * he lands on is a redirect this app never receives, so he copies its address and pastes it
+         * here and the login is finished with it. Offered wherever the browser was opened.
+         */
+        @UiThread
+        fun showPasteLogin(activity: Activity, api: AuthRepo) {
+            val binding = DialogAuthPasteBinding.inflate(activity.layoutInflater, null, false)
+            AlertDialog.Builder(activity, R.style.AlertDialogCustom)
+                .setTitle(R.string.auth_paste_title)
+                .setView(binding.root)
+                .setPositiveButton(R.string.auth_paste_apply) { _, _ ->
+                    val typed = binding.authPasteInput.text?.toString()?.trim().orEmpty()
+                    if (typed.isEmpty()) return@setPositiveButton
+                    ioSafe {
+                        val ok = try {
+                            api.login(typed)
+                        } catch (t: Throwable) {
+                            logError(t)
+                            false
+                        }
+                        activity.runOnUiThread {
+                            if (ok) {
+                                showToast(txt(R.string.authenticated_user, api.name))
+                            } else {
+                                showToast(txt(R.string.authenticated_user_fail, api.name))
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton(R.string.cancel) { _, _ -> }
+                .create()
+                .show()
+        }
+
         @UiThread
         fun showPin(activity: Activity, api: AuthRepo) {
             val binding: DeviceAuthBinding =
@@ -190,6 +226,9 @@ class SettingsAccount : BasePreferenceFragmentCompat(), BiometricCallback {
                     if (api.hasOAuth2) {
                         showToast(R.string.device_pin_error_message)
                         api.openOAuth2PageWithToast()
+                        // The browser cannot hand the redirect back on its own, so the paste box is
+                        // offered right after it opens.
+                        activity.runOnUiThread { showPasteLogin(activity, api) }
                     } else {
                         showToast(
                             txt(

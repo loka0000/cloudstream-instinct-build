@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The downloaded count's pill: green, with the count in white on it, so the number is read on
+     the green rather than beside it. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- The declared colour, not a copy of it: a hardcoded value is how the pill and
+         @color/poster_badge_downloaded drift apart the next time either is touched. -->
+    <solid android:color="@color/poster_badge_downloaded" />
+    <corners android:radius="4dp" />
+</shape>

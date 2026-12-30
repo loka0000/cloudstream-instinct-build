@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The display-size controls are built in code, so they had no id: a screen rebuilt for a new
+      scale could not put focus back on the slider, and on a remote every settled step threw him
+      off the control he was stepping.
+    -->
+    <item name="player_button_strip_tag" type="id" />
+    <item name="feature_density_slider" type="id" />
+    <item name="feature_density_reset" type="id" />
+</resources>

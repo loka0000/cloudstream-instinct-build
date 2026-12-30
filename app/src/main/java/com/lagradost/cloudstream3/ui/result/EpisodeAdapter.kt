@@ -111,7 +111,7 @@ class EpisodeAdapter(
     }
 
     override fun customContentViewType(item: ResultEpisode): Int =
-        if (item.poster.isNullOrBlank() && item.description.isNullOrBlank()) HAS_NO_POSTER else HAS_POSTER
+        if (EpisodeViewOptions.hideImages || (item.poster.isNullOrBlank() && item.description.isNullOrBlank())) HAS_NO_POSTER else HAS_POSTER
 
     override fun onCreateCustomContent(parent: ViewGroup, viewType: Int): ViewHolderState<Any> {
         return when (viewType) {
@@ -162,7 +162,7 @@ class EpisodeAdapter(
                             name = item.name,
                             poster = item.poster,
                             episode = item.episode,
-                            season = item.season,
+                            season = item.season ?: item.seasonIndex,
                             id = item.id,
                             parentId = item.parentId,
                             score = item.score,
@@ -255,7 +255,7 @@ class EpisodeAdapter(
                         // Clear the image
                         episodePoster.dispose()
                     }
-                    episodePoster.isVisible = posterVisible
+                    episodePoster.isVisible = posterVisible && !EpisodeViewOptions.hideImages
 
                     val rating10p = item.score?.toFloat(10)
                     if (rating10p != null && rating10p > 0.1) {
@@ -269,7 +269,7 @@ class EpisodeAdapter(
 
                     episodeDescript.apply {
                         text = item.description.html()
-                        isGone = text.isNullOrBlank()
+                        isGone = text.isNullOrBlank() || EpisodeViewOptions.hideDescription
 
                         var isExpanded = false
                         setOnClickListener {
@@ -341,11 +341,13 @@ class EpisodeAdapter(
                             )
                         }
 
+                        // L4: the poster took the gesture and answered with a toast, so on a
+                        // large row the options menu could not be reached from the image.
                         episodePoster.setOnLongClickListener {
                             clickCallback.invoke(
                                 EpisodeClickEvent(
                                     position,
-                                    ACTION_SHOW_TOAST,
+                                    ACTION_SHOW_OPTIONS,
                                     item
                                 )
                             )
@@ -383,7 +385,7 @@ class EpisodeAdapter(
                             name = item.name,
                             poster = item.poster,
                             episode = item.episode,
-                            season = item.season,
+                            season = item.season ?: item.seasonIndex,
                             id = item.id,
                             parentId = item.parentId,
                             score = item.score,

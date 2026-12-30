@@ -152,6 +152,16 @@ abstract class SyncAPI : AuthAPI() {
                 ListSorting.UpdatedOld -> items.sortedBy { it.lastUpdatedUnixTime }
                 ListSorting.ReleaseDateNew -> items.sortedByDescending { it.releaseDate }
                 ListSorting.ReleaseDateOld -> items.sortedBy { it.releaseDate }
+                // Newest first, and an entry the app has no time for goes below every entry it has
+                // one for instead of sorting as if it happened in 1970.
+                ListSorting.LastWatchedNew -> items.sortedByDescending {
+                    it.lastWatchedUnixTime ?: Long.MIN_VALUE
+                }
+
+                ListSorting.LastEpisodeUpdateNew -> items.sortedByDescending {
+                    it.lastEpisodeUpdateUnixTime ?: Long.MIN_VALUE
+                }
+
                 else -> items
             }
         }
@@ -189,6 +199,17 @@ abstract class SyncAPI : AuthAPI() {
         override var id: Int? = null,
         val plot: String? = null,
         override var score: Score? = null,
-        val tags: List<String>? = null
+        val tags: List<String>? = null,
+        /**
+         * When he last watched anything of this series, in unix ms, or null when the app has no
+         * record of him watching it. Filled by the local library only: a tracker's own list does
+         * not carry his playback history.
+         */
+        val lastWatchedUnixTime: Long? = null,
+        /**
+         * When this series' episode count last went up, in unix ms, or null when it has not moved
+         * since the app started counting. Also local-only, for the same reason.
+         */
+        val lastEpisodeUpdateUnixTime: Long? = null
     ) : SearchResponse
 }

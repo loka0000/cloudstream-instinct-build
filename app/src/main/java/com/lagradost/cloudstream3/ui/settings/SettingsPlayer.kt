@@ -77,10 +77,10 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             return@setOnPreferenceClickListener true
         }
 
-        getPref(R.string.prefer_limit_title_key)?.setOnPreferenceClickListener {
+        getPref(R.string.prefer_title_limit_key)?.setOnPreferenceClickListener {
             val prefNames = resources.getStringArray(R.array.limit_title_pref_names)
             val prefValues = resources.getIntArray(R.array.limit_title_pref_values)
-            val current = settingsManager.getInt(getString(R.string.prefer_limit_title_key), 0)
+            val current = settingsManager.getInt(getString(R.string.prefer_title_limit_key), 0)
 
             activity?.showBottomDialog(
                 prefNames.toList(),
@@ -90,7 +90,7 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                 {}
             ) {
                 settingsManager.edit {
-                    putInt(getString(R.string.prefer_limit_title_key), prefValues[it])
+                    putInt(getString(R.string.prefer_title_limit_key), prefValues[it])
                 }
             }
             return@setOnPreferenceClickListener true
@@ -149,8 +149,6 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
 
             true
         }
-
-        getPref(R.string.hide_player_control_names_key)?.hideOn(TV)
 
         getPref(R.string.quality_pref_key)?.setOnPreferenceClickListener {
             val prefValues = Qualities.entries.map { it.value }.reversed().toMutableList()

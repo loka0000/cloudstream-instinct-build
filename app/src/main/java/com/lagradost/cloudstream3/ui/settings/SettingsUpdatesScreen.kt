@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.ui.settings
 
+import com.lagradost.cloudstream3.CommonActivity.showToast
+import android.widget.Toast
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +24,7 @@ import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.services.BackupWorkManager
 import com.lagradost.cloudstream3.utils.BackupUtils
 import com.lagradost.cloudstream3.utils.BackupUtils.restorePrompt
+import com.lagradost.cloudstream3.utils.InAppUpdater
 import com.lagradost.cloudstream3.utils.InAppUpdater.installPreReleaseIfNeeded
 import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream4.AppSettings
@@ -86,10 +89,16 @@ object SettingsUpdatesScreen : SearchableSettings {
                 preferenceItems = persistentListOf(
                     Preference.PreferenceItem.TextPreference(
                         title = stringResource(R.string.check_for_update),
-                        subtitle = BuildConfig.VERSION_NAME,
+                        subtitle = if (InAppUpdater.FORK_HAS_NO_UPDATER)
+                            stringResource(R.string.update_fork_note)
+                        else BuildConfig.VERSION_NAME,
                         icon = painterResource(R.drawable.mobile_arrow_down_24px),
                         onClick = {
-                            githubViewModel?.onAction(GithubAction.SearchForUpdate)
+                            if (InAppUpdater.FORK_HAS_NO_UPDATER) {
+                                showToast(R.string.update_fork_note, Toast.LENGTH_LONG)
+                            } else {
+                                githubViewModel?.onAction(GithubAction.SearchForUpdate)
+                            }
                             /*ioSafe {
                                 if (activity?.runAutoUpdate(false) == false) {
                                     activity?.runOnUiThread {
@@ -102,12 +111,20 @@ object SettingsUpdatesScreen : SearchableSettings {
                             }*/
                         }
                     ),
+                    // U1: the pre-release install fetches the official APK, which this fork
+                    // cannot install over, so the row explains itself instead of failing.
                     Preference.PreferenceItem.TextPreference(
                         title = stringResource(R.string.install_prerelease),
+                        subtitle = if (InAppUpdater.FORK_HAS_NO_UPDATER)
+                            stringResource(R.string.update_fork_note) else null,
                         icon = painterResource(R.drawable.mobile_code_24px),
                         enabled = BuildConfig.FLAVOR == "stable",
                         onClick = {
-                            activity?.installPreReleaseIfNeeded()
+                            if (InAppUpdater.FORK_HAS_NO_UPDATER) {
+                                showToast(R.string.update_fork_note, Toast.LENGTH_LONG)
+                            } else {
+                                activity?.installPreReleaseIfNeeded()
+                            }
                         }
                     ),
 

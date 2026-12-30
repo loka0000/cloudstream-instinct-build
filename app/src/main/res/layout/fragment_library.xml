@@ -42,6 +42,18 @@
                 app:tint="?attr/textColor" />
 
             <ImageView
+                android:id="@+id/library_social"
+                android:layout_width="45dp"
+                android:layout_height="45dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/social_download_title"
+                android:padding="5dp"
+                android:src="@drawable/ic_baseline_public_24"
+                app:tint="?attr/textColor" />
+
+            <ImageView
                 android:id="@+id/library_sort"
                 android:layout_width="45dp"
                 android:layout_height="45dp"
@@ -54,6 +66,31 @@
                 android:visibility="gone"
                 app:tint="?attr/textColor"
                 tools:visibility="visible" />
+
+            <!-- The continue button and the count line: both hidden until the display sheet turns
+                 them on, so the bar looks exactly as it did before for anyone who never opens it. -->
+            <ImageView
+                android:id="@+id/library_continue"
+                android:layout_width="45dp"
+                android:layout_height="45dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/library_continue"
+                android:padding="5dp"
+                android:src="@drawable/ic_baseline_play_arrow_24"
+                android:visibility="gone"
+                app:tint="?attr/textColor" />
+
+            <TextView
+                android:id="@+id/library_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginStart="10dp"
+                android:textColor="?attr/textColor"
+                android:textSize="13sp"
+                android:visibility="gone" />
 
             <FrameLayout
                 android:layout_width="match_parent"

@@ -18,6 +18,8 @@
 
     <color name="searchColorTransparent">#1AFFFFFF</color> <!--DADADA-->
     <color name="transparent">#00000000</color>
+    <color name="poster_badge_text">#FFFFFFFF</color>
+    <color name="poster_badge_downloaded">#FF00E676</color>
 
     <color name="white">#FFF</color>
     <color name="black">#000</color>
@@ -51,6 +53,9 @@
     <color name="black_overlay">#66000000</color>
     <color name="darkBarTransparent">#C0121212</color>
     <color name="skipOpTransparent">#4D121212</color>
+    <!-- Item 8: the base under the player's skip chips. Their text has a halo of its own, but a
+         MaterialButton's icon gets none, so the chip itself is the base the icon sits on. -->
+    <color name="player_chip_scrim">#B3121212</color>
     <color name="darkBar">#121212</color>
     <color name="videoProgress">#66B5B5B5</color> <!--66B5B5B5-->
     <!--<color name="videoCache">#663D50FA</color>--> <!--66B5B5B5-->

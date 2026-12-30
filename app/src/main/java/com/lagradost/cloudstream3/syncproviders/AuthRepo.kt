@@ -44,6 +44,12 @@ abstract class AuthRepo(open val api: AuthAPI) {
 
     @Throws
     fun openOAuth2Page(): Boolean {
+        // Nothing to open: this build has no client id for the service, so the page it would load
+        // cannot sign him in. Saying it here is the difference between "not set up" and "broken".
+        if (safe { api.isConfigured() } == false) {
+            showToast(txt(R.string.login_not_configured, api.name))
+            return true
+        }
         val page = api.loginRequest() ?: return false
         synchronized(oauthPayload) {
             oauthPayload.put(idPrefix, page.payload)

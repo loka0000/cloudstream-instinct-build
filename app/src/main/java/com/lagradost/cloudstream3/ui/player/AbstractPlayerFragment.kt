@@ -41,6 +41,9 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
     /** The shared [PlayerView] host that owns all player state and view references. */
     protected var playerHostView: PlayerView? = null
 
+    /** True while this fragment is counted in [PlayerPresence], so it is released exactly once. */
+    private var presenceCounted = false
+
     var player: IPlayer
         get() = playerHostView?.player ?: _player
         set(value) {
@@ -130,13 +133,31 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
     }
 
     override fun onDestroy() {
+        markPlayerPresence(false)
         playerHostView?.release()
+        // The last player going is the end of the work the process was being held for.
+        context?.applicationContext?.let {
+            runCatching {
+                com.lagradost.cloudstream3.services.PlaybackService.stop(it)
+            }
+        }
         super.onDestroy()
     }
 
     override fun onPause() {
+        markPlayerPresence(false)
         playerHostView?.releaseKeyEventListener()
         super.onPause()
+    }
+
+    /**
+     * Counts this fragment as the player on screen, once, so the network layer can tell a media
+     * read from a page without guessing at an activity's class name.
+     */
+    private fun markPlayerPresence(up: Boolean) {
+        if (up == presenceCounted) return
+        presenceCounted = up
+        if (up) PlayerPresence.enter() else PlayerPresence.leave()
     }
 
     override fun onStop() {
@@ -147,7 +168,13 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
     override fun onResume() {
         context?.let { ctx ->
             playerHostView?.onResume(ctx)
+            // A player is up: hold the process, or Android is free to kill it the moment he
+            // leaves the app and then there is nothing to come back to.
+            runCatching {
+                com.lagradost.cloudstream3.services.PlaybackService.start(ctx.applicationContext)
+            }
         }
+        markPlayerPresence(true)
         super.onResume()
     }
 

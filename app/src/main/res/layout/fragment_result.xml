@@ -368,6 +368,20 @@
                                 android:textStyle="bold"
                                 tools:text="The Perfect Run The Perfect Run" />
 
+                            <!-- Says out loud when the page came from disk, so an old episode
+                                 list is never passed off as a fresh one. -->
+                            <TextView
+                                android:id="@+id/result_offline_notice"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="5dp"
+                                android:text="@string/result_offline_cached"
+                                android:textColor="?attr/textColor"
+                                android:textSize="12sp"
+                                android:alpha="0.8"
+                                android:visibility="gone"
+                                tools:visibility="visible" />
+
                             <com.lagradost.cloudstream3.widget.FlowLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -425,12 +439,12 @@
                                     android:layout_height="wrap_content"
                                     android:ellipsize="end"
                                     android:foreground="@drawable/outline_drawable"
-                                    android:maxLines="10"
+                                    android:maxLines="1"
                                     android:nextFocusUp="@id/result_back"
                                     android:nextFocusDown="@id/result_bookmark_Button"
                                     android:paddingTop="5dp"
                                     android:textColor="?attr/textColor"
-                                    android:textSize="15sp"
+                                    android:textSize="12sp"
                                     tools:text="Ryan Quicksave Romano is an eccentric adventurer with a strange power: he can create a save-point in time and redo his life whenever he dies. Arriving in New Rome, the glitzy capital of sin of a rebuilding Europe, he finds the city torn between mega-corporations, sponsored heroes, superpowered criminals, and true monsters. It's a time of chaos, where potions can grant the power to rule the world and dangers lurk everywhere. " />
 
                                 <ImageView
@@ -443,6 +457,67 @@
                             </FrameLayout>
                         </LinearLayout>
                     </LinearLayout>
+
+                    <!--
+                        The trailer and the site-linking buttons, in a row of their own under the
+                        poster with their names written on them. They used to be two of nine icons
+                        in the top bar, where he could not find them and the trailer tap did nothing.
+                    -->
+                    <LinearLayout
+                        android:id="@+id/result_action_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:layout_marginBottom="6dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/result_trailer_action"
+                            style="@style/SmallBlackButton"
+                            android:layout_marginEnd="8dp"
+                            android:nextFocusUp="@id/result_title"
+                            android:text="@string/result_trailer_action"
+                            app:icon="@drawable/ic_baseline_play_arrow_24"
+                            app:iconSize="14dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/result_track_action"
+                            style="@style/SmallBlackButton"
+                            android:nextFocusUp="@id/result_title"
+                            android:text="@string/result_track_action"
+                            app:icon="@drawable/bookmark_star_24px"
+                            app:iconSize="14dp" />
+                    </LinearLayout>
+
+                    <!--
+                        The gold bar: one thin box per season, under the poster. The first box is
+                        the next episode and the only one shown until it is tapped.
+                    -->
+                    <HorizontalScrollView
+                        android:id="@+id/result_gold_bar_scroll"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="5dp"
+                        android:scrollbars="none"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/result_gold_bar"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
+
+                    <!-- Required whenever a box's dates come from TMDB. -->
+                    <TextView
+                        android:id="@+id/result_gold_tmdb_notice"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/gold_tmdb_notice"
+                        android:textColor="?attr/grayTextColor"
+                        android:textSize="9sp"
+                        android:visibility="gone" />
 
                     <!--
                                         <com.google.android.material.button.MaterialButton
@@ -575,9 +650,23 @@
                             android:layout_marginStart="0dp"
 
                             android:layout_marginBottom="10dp"
-                            android:text="@string/add_sync"
+                            android:text="@string/follow_button_follow"
                             android:visibility="gone"
                             app:icon="@drawable/ic_baseline_add_24" />
+
+                        <!--
+                            «بحث في الإضافات»: his item 4. The follow button above only puts the
+                            series in his list, so this is the one that searches for it: the same
+                            dialog, every extension or one of them, and the row he picks opens.
+                        -->
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/result_extension_search"
+                            style="@style/WhiteButton"
+                            android:layout_width="match_parent"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="0dp"
+                            android:layout_marginBottom="10dp"
+                            android:text="@string/follow_pick_site_title" />
 
                         <FrameLayout
                             android:id="@+id/result_resume_progress_holder"
@@ -846,6 +935,21 @@
                                     android:text="Sort"
                                     android:visibility="gone"
                                     tools:visibility="visible" />
+
+                                <ImageView
+                                    android:id="@+id/result_episode_order_button"
+                                    android:layout_width="25dp"
+                                    android:layout_height="25dp"
+                                    android:layout_gravity="center_vertical"
+                                    android:layout_marginStart="8dp"
+                                    android:background="?selectableItemBackgroundBorderless"
+                                    android:clickable="true"
+                                    android:contentDescription="@string/episode_order_title"
+                                    android:focusable="true"
+                                    android:nextFocusUp="@id/result_description"
+                                    android:nextFocusDown="@id/result_episodes"
+                                    android:src="@drawable/ic_baseline_tune_24"
+                                    app:tint="?attr/textColor" />
 
                                 <ImageView
                                     android:background="?selectableItemBackgroundBorderless"

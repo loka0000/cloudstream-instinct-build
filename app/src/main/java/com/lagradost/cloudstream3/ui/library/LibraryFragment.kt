@@ -48,15 +48,20 @@ import com.lagradost.cloudstream3.ui.settings.Globals.isLandscape
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadSearchResult
+import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream3.utils.AppContextUtils.reduceDragSensitivity
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.UIHelper.fixSystemBarsPadding
 import com.lagradost.cloudstream3.utils.UIHelper.getSpanCount
+import com.lagradost.cloudstream3.utils.UIHelper.librarySpanCount
+import com.lagradost.cloudstream3.utils.UIHelper.showContinueButton
+import com.lagradost.cloudstream3.utils.UIHelper.showLibraryCount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
+import com.lagradost.cloudstream3.utils.social.SocialFolderItem
 
 const val LIBRARY_FOLDER = "library_folder"
 
@@ -94,6 +99,9 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
 
     private val libraryViewModel: LibraryViewModel by activityViewModels()
 
+    /** The last pages the library drew, so a switch can act without waiting for a reload. */
+    private var lastPages: List<SyncAPI.Page>? = null
+
     private var toggleRandomButton = false
 
     override fun pickLayout(): Int? =
@@ -129,6 +137,35 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
         )
     }
 
+    /**
+     * What the display sheet turns on and off in the library bar: the count line and the continue
+     * button. Called when the library loads and again the moment a switch changes, because a switch
+     * that only took effect on the next load reads as a switch that does nothing.
+     */
+    private fun applyDisplayButtons(pages: List<SyncAPI.Page>) {
+        val binding = binding ?: return
+        binding.libraryCount.isVisible = requireContext().showLibraryCount()
+        if (binding.libraryCount.isVisible) {
+            binding.libraryCount.text =
+                getString(R.string.library_count_label, pages.sumOf { it.items.size })
+        }
+
+        // The series he watched most recently. A library with no watch history has nothing to
+        // continue, so the button stays hidden rather than pointing at nothing.
+        val lastWatched = pages
+            .flatMap { it.items }
+            .filter { it.lastWatchedUnixTime != null }
+            .maxByOrNull { it.lastWatchedUnixTime ?: 0L }
+        binding.libraryContinue.isVisible =
+            requireContext().showContinueButton() && lastWatched != null
+        binding.libraryContinue.setOnClickListener {
+            val card = lastWatched ?: return@setOnClickListener
+            val syncName = libraryViewModel.currentSyncApi?.syncIdName
+                ?: return@setOnClickListener
+            loadLibraryItem(syncName, card.syncId, card)
+        }
+    }
+
     @SuppressLint("ResourceType", "CutPasteId")
     override fun onBindingCreated(
         binding: FragmentLibraryBinding,
@@ -136,6 +173,34 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
     ) {
         binding.sortFab.setOnClickListener(sortChangeClickListener)
         binding.librarySort.setOnClickListener(sortChangeClickListener)
+
+        // A display sheet the FragmentManager restored after a rotation comes back without its
+        // sort callbacks, which cannot live in a Bundle. The page hands them over again, so the
+        // sort tab is what it was before the screen turned instead of an empty list.
+        (parentFragmentManager.findFragmentByTag("library_display") as? LibraryDisplaySheet)?.let { sheet ->
+            val context = requireContext()
+            sheet.reattach(
+                sorts = libraryViewModel.sortingMethods.map { method ->
+                    val label = txt(method.stringRes).asString(context)
+                    label to { libraryViewModel.sort(method); Unit }
+                },
+                currentName = libraryViewModel.currentSortingMethod?.let {
+                    txt(it.stringRes).asString(context)
+                }
+            )
+        }
+
+        // Item 19: the way in to the social media downloader, right above the watch list. Item
+        // 16: it has its own switch, and off means the way in is not offered.
+        binding.librarySocial.isVisible = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+            com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+        )
+        binding.librarySocial.setOnClickListener {
+            activity?.navigate(
+                R.id.action_navigation_library_to_navigation_social_download,
+                Bundle()
+            )
+        }
 
         binding.libraryRoot.findViewById<TextView>(androidx.appcompat.R.id.search_src_text)
             ?.apply {
@@ -296,7 +361,23 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                 "searchClickCallback ${searchClickCallback.card} is not a LibraryItem"
             })
 
-            val syncId = (searchClickCallback.card as SyncAPI.LibraryItem).syncId
+            val clicked = searchClickCallback.card as SyncAPI.LibraryItem
+            // Item 19: the social folder card opens the social screen, not a series page.
+            if (SocialFolderItem.isFolder(clicked.url)) {
+                // Item 16: with the switch off the screen is not opened from the card either.
+                if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                        com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+                    )
+                ) {
+                    activity?.navigate(
+                        R.id.action_navigation_library_to_navigation_social_download,
+                        Bundle()
+                    )
+                }
+                return@callback
+            }
+
+            val syncId = clicked.syncId
             val syncName =
                 libraryViewModel.currentSyncApi?.syncIdName ?: return@callback
 
@@ -327,7 +408,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
 
         val startLoading = Runnable {
             binding.apply {
-                gridview.numColumns = root.context.getSpanCount()
+                gridview.numColumns = root.context.librarySpanCount()
                 gridview.adapter =
                     context?.let { LoadingPosterAdapter(it, 6 * 3) }
                 libraryLoadingOverlay.isVisible = true
@@ -351,23 +432,30 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                 is Resource.Success -> {
                     handler.removeCallbacks(startLoading)
                     val pages = resource.value
-                    val showNotice = pages.all { it.items.isEmpty() }
+                    // Item 16: with the switch off the folder is not listed at all.
+                    val socialCard = if (com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                            com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+                        )
+                    ) SocialFolderItem.card(
+                        getString(R.string.social_folder_card),
+                        SocialFolderItem.posterUrl(requireContext().packageName)
+                    ) else null
+                    pageEmpty = pages.map { it.items.isEmpty() }
+                    hasSocialCard = socialCard != null
+
+                    lastPages = pages
+                    applyDisplayButtons(pages)
 
                     binding.apply {
-                        emptyListTextview.isVisible = showNotice
-                        if (showNotice) {
-                            if (libraryViewModel.availableApiNames.size > 1) {
-                                emptyListTextview.setText(R.string.empty_library_logged_in_message)
-                            } else {
-                                emptyListTextview.setText(R.string.empty_library_no_accounts_message)
+                        (viewpager.adapter as? ViewpagerAdapter)?.submitList(
+                            pages.mapIndexed { index, page ->
+                                val items = CopyOnWriteArrayList(page.items)
+                                // Item 19 asked for the folder under the watch list, so it goes
+                                // at the end of the first page, not above everything.
+                                if (index == 0 && socialCard != null) items.add(socialCard)
+                                page.copy(items = items)
                             }
-                        }
-
-                        (viewpager.adapter as? ViewpagerAdapter)?.submitList(pages.map {
-                            it.copy(
-                                items = CopyOnWriteArrayList(it.items)
-                            )
-                        })
+                        )
                         //fix focus on the viewpager itself
                         (viewpager.getChildAt(0) as RecyclerView).apply {
                             tag = "tv_no_focus_tag"
@@ -410,6 +498,11 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                             // Using remove() sets the key to 0 instead of removing it
                             savedInstanceState.putInt(VIEWPAGER_ITEM_KEY, -1)
                         }
+
+                        // The message is about the page he is on, so it is worked out once both
+                        // restores above have moved the pager, and again whenever the page
+                        // changes (the observer below).
+                        updateEmptyNotice()
 
                         // Since the animation to scroll multiple items is so much its better to just hide
                         // the viewpager a bit while the fastest animation is running
@@ -489,6 +582,37 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                 else
                     view.descendantFocusability = FOCUS_BLOCK_DESCENDANTS
             }
+            // A new page means a new answer to "is this one empty".
+            if (pageEmpty.isNotEmpty()) updateEmptyNotice()
+        }
+    }
+
+    /** Whether each page came back empty, and whether the folder card is on page 0. */
+    private var pageEmpty: List<Boolean> = emptyList()
+    private var hasSocialCard = false
+
+    /**
+     * The empty message belongs to the page he is on. The folder card lives on page 0, so that
+     * page is not empty while the card is there; every other empty page still says so, whatever
+     * the other pages hold. A screen with no pages at all says something too.
+     */
+    private fun updateEmptyNotice() {
+        val b = binding ?: return
+        val index = b.viewpager.currentItem
+        val show = when {
+            pageEmpty.isEmpty() -> true
+            hasSocialCard && index == 0 -> false
+            else -> pageEmpty.getOrNull(index) ?: true
+        }
+        b.emptyListTextview.isVisible = show
+        if (show) {
+            b.emptyListTextview.setText(
+                if (libraryViewModel.availableApiNames.size > 1) {
+                    R.string.empty_library_logged_in_message
+                } else {
+                    R.string.empty_library_no_accounts_message
+                }
+            )
         }
     }
 
@@ -554,21 +678,27 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
         adapter.notifyItemRangeChanged(0, adapter.itemCount)
     }
 
+    /**
+     * The display sheet, in place of the sort-only dialog: the same sorts, plus the column count,
+     * in the sheet he asked to be copied from Aniyomi.
+     */
     private val sortChangeClickListener = View.OnClickListener { view ->
-        val methods = libraryViewModel.sortingMethods.map {
-            txt(it.stringRes).asString(view.context)
+        val context = view.context
+        val current = libraryViewModel.currentSortingMethod
+        val sheet = LibraryDisplaySheet().apply {
+            sortingMethods = libraryViewModel.sortingMethods.map { method ->
+                val label = txt(method.stringRes).asString(context)
+                // sort() hands back a job; the sheet only wants something to call.
+                label to { libraryViewModel.sort(method); Unit }
+            }
+            currentSortName = current?.let { txt(it.stringRes).asString(context) }
+            onColumnsChanged = {
+                lastPages?.let { applyDisplayButtons(it) }
+                val adapter = binding?.viewpager?.adapter
+                adapter?.notifyItemRangeChanged(0, adapter.itemCount)
+            }
         }
-
-        activity?.showBottomDialog(
-            methods,
-            libraryViewModel.sortingMethods.indexOf(libraryViewModel.currentSortingMethod),
-            txt(R.string.sort_by).asString(view.context),
-            false,
-            {},
-            {
-                val method = libraryViewModel.sortingMethods[it]
-                libraryViewModel.sort(method)
-            })
+        sheet.show(parentFragmentManager, "library_display")
     }
 }
 

@@ -187,6 +187,19 @@ abstract class AuthAPI {
         }
     }
 
+    /**
+     * Whether this build carries the client id (and secret) this service needs.
+     *
+     * The gradle file falls back to the string "null" when neither local.properties nor the
+     * environment has a key, and opening the browser with client_id=null put him on a white page
+     * that said nothing. A service that is not configured says so instead.
+     */
+    open fun isConfigured(): Boolean = true
+
+    /** A key from BuildConfig, which is the literal "null" when the build has none. */
+    protected fun isKeyPresent(key: String?): Boolean =
+        !key.isNullOrBlank() && !key.equals("null", ignoreCase = true)
+
     /** Is this url a valid redirect url for this service? */
     @Throws
     open fun isValidRedirectUrl(url: String): Boolean =

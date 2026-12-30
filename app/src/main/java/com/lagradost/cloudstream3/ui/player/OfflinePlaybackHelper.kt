@@ -14,6 +14,23 @@ import com.lagradost.safefile.SafeFile
 
 object OfflinePlaybackHelper {
     /**
+     * The id a downloaded file's records are stored under, for callers that know it. A file name
+     * does not carry the id, and a wrong one means the watched file is never deleted.
+     */
+    const val EPISODE_ID_EXTRA = "offline_episode_id"
+
+    /** The header the id above belongs to; the watched handler needs it to find the record. */
+    const val EPISODE_PARENT_ID_EXTRA = "offline_episode_parent_id"
+
+    /**
+     * A whole folder of files, one "path|childId|parentId" per entry, and which of them to start
+     * on. The social folder hands its videos over this way so the player has a next to play when
+     * one ends; a single file in the data uri alone left it with nothing to move on to.
+     */
+    const val FILES_EXTRA = "offline_files"
+    const val FILES_INDEX_EXTRA = "offline_files_index"
+
+    /**
      * Pop any existing player off the nav back stack before pushing the new one,
      * keeping the stack flat (at most one player at a time). This prevents an
      * OOM when many files are opened in sequence via DownloadedPlayerActivity.
@@ -69,7 +86,44 @@ object OfflinePlaybackHelper {
         return true
     }
 
-    fun playUri(activity: Activity, uri: Uri) {
+    /**
+     * Plays a list of local files as one queue, starting at [startIndex].
+     *
+     * Every entry keeps its own id and header, so the file being played is still the one the watch
+     * list and the watched handler know, and the player's own next moves to the file after it.
+     */
+    fun playFiles(activity: Activity, entries: List<String>, startIndex: Int): Boolean {
+        val videos = entries.mapNotNull { raw ->
+            val parts = raw.split("|")
+            val path = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val file = java.io.File(path)
+            if (!file.isFile) return@mapNotNull null
+            val childId = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it != -1 }
+            val parentId = parts.getOrNull(2)?.toIntOrNull()?.takeIf { it != -1 }
+            ExtractorUri(
+                uri = Uri.fromFile(file),
+                name = file.name,
+                id = childId,
+                parentId = parentId,
+                episode = 1,
+            )
+        }
+        if (videos.isEmpty()) return false
+        val index = startIndex.coerceIn(0, videos.lastIndex)
+        activity.navigate(
+            R.id.global_to_navigation_player,
+            GeneratorPlayer.newInstance(DownloadFileGenerator(videos), index),
+            replacePlayerNavOptions
+        )
+        return true
+    }
+
+    fun playUri(
+        activity: Activity,
+        uri: Uri,
+        episodeId: Int? = null,
+        parentId: Int? = null,
+    ) {
         if (uri.scheme == "magnet") {
             playLink(activity, uri.toString())
             return
@@ -84,7 +138,10 @@ object OfflinePlaybackHelper {
                             name = name ?: getString(activity, R.string.downloaded_file),
                             // well not the same as a normal id, but we take it as users may want to
                             // play downloaded files and save the location
-                            id = uri.lastPathSegment?.toLongOrNull()?.hashCode() ?: uri.lastPathSegment?.hashCode()
+                            id = episodeId
+                                ?: uri.lastPathSegment?.toLongOrNull()?.hashCode()
+                                ?: uri.lastPathSegment?.hashCode(),
+                            parentId = parentId
                         )
                     )
                 ), 0

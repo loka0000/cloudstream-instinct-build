@@ -83,6 +83,16 @@ object DownloadObjects {
         @JsonProperty("description") @SerialName("description") val description: String?,
         @JsonProperty("cacheTime") @SerialName("cacheTime") val cacheTime: Long,
         @JsonProperty("id") @SerialName("id") override val id: Int,
+        /**
+         * The quality this file was downloaded at, for a social download; null on everything
+         * written before this field existed and on CloudStream's own downloads.
+         *
+         * It is recorded, not read yet: nothing deletes an older file of the same link today, so
+         * there is no cleanup to match it against. The rule for whenever one is added is that a
+         * file may only go when the stored quality matches - without one there is no way to know
+         * which file it is, and guessing costs him a video.
+         */
+        @JsonProperty("quality") @SerialName("quality") val quality: String? = null,
     ) : DownloadCached {
         object Serializer : WriteOnlySerializer<DownloadEpisodeCached>(
             DownloadEpisodeCached.generatedSerializer(),

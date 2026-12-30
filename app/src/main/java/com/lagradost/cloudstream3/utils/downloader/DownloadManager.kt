@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Build.VERSION.SDK_INT
 import android.util.Log
@@ -32,6 +33,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.mvvm.logError
+import com.lagradost.cloudstream3.utils.SeriesStats
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.services.VideoDownloadService
 import com.lagradost.cloudstream3.sortUrls
@@ -47,6 +49,7 @@ import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.utils.AppContextUtils.createNotificationChannel
 import com.lagradost.cloudstream3.utils.AppContextUtils.sortSubs
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.LinkPreferences
 import com.lagradost.cloudstream3.utils.Coroutines.main
 import com.lagradost.cloudstream3.utils.DOWNLOAD_EPISODE_CACHE
 import com.lagradost.cloudstream3.utils.DOWNLOAD_HEADER_CACHE
@@ -203,7 +206,11 @@ object VideoDownloadManager {
     const val KEY_RESUME_IN_QUEUE = "download_resume_queue_key"
 //    private const val KEY_RESUME_QUEUE_PACKAGES = "download_q_resume"
 
-    val downloadStatus = HashMap<Int, DownloadType>()
+    // Concurrent: the downloader's own threads write it, and the series-stats thread now reads it
+    // through isLanded. A plain HashMap could hand that reader a half-visible entry, and a
+    // finished download would drop out of the poster's count.
+    val downloadStatus: MutableMap<Int, DownloadType> =
+        java.util.concurrent.ConcurrentHashMap()
     val downloadStatusEvent = Event<Pair<Int, DownloadType>>()
     val downloadDeleteEvent = Event<Int>()
     val downloadEvent = Event<Pair<Int, DownloadActionType>>()
@@ -351,7 +358,7 @@ object VideoDownloadManager {
 
                         DownloadType.IsFailed -> {
                             downloadFormat.format(
-                                context.getString(R.string.download_failed),
+                                context.getString(R.string.download_refused),
                                 rowTwo
                             )
                         }
@@ -532,7 +539,11 @@ object VideoDownloadManager {
     data class DownloadMetaData(
         private val id: Int?,
         private val linkHash : Int,
+        @Volatile
         var bytesDownloaded: Long = 0,
+
+        /** The contiguous written position; read by every worker, so a stale read is not allowed. */
+        @Volatile
         var bytesWritten: Long = 0,
 
         var totalBytes: Long? = null,
@@ -561,11 +572,12 @@ object VideoDownloadManager {
             lastDownloadedBytes = length
         }
 
-        /** Returns the appropriate failed status based on download progress */
-        fun failedStatus() = if (this.bytesWritten > DOWNLOAD_PARTIAL_MIN_SIZE)
-            DOWNLOAD_PARTIAL_SUCCESS
-        else
-            DOWNLOAD_FAILED
+        /**
+         * A download that stopped short is a failure whatever it already holds. Calling 50 MB of
+         * a truncated file a partial success made the app drop the resume entry and keep a broken
+         * file it believed was finished.
+         */
+        fun failedStatus() = DOWNLOAD_FAILED
 
         val approxTotalBytes: Long
             get() = totalBytes ?: hlsTotal?.let { total ->
@@ -734,6 +746,15 @@ object VideoDownloadManager {
                     downloadStatus[id] = type
                     downloadProgressEvent(Triple(id, bytesDownloaded, bytes))
                     downloadStatusEvent(id to type)
+                    // A download that has landed (or stopped trying) changes the number on its
+                    // poster: without this the poster on screen kept the old count until he
+                    // scrolled that row.
+                    if (type == DownloadType.IsDone ||
+                        type == DownloadType.IsFailed ||
+                        type == DownloadType.IsStopped
+                    ) {
+                        runCatching { SeriesStats.refreshDownloads() }
+                    }
                 }
             } catch (t: Throwable) {
                 logError(t)
@@ -791,6 +812,79 @@ object VideoDownloadManager {
     ) {
         val size get() = chuckStartByte.size
 
+        fun chunkStartByte(index: Int): Long = chuckStartByte.getOrNull(index) ?: 0L
+        fun chunkEndByte(index: Int): Long? = chuckStartByte.getOrNull(index + 1)
+
+        companion object {
+            /** The ceiling is his own setting; only a host that actually refused goes below it. */
+            private fun connectionCeiling(): Int {
+                val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return 3
+                return PreferenceManager.getDefaultSharedPreferences(ctx)
+                    .getInt(ctx.getString(R.string.download_concurrent_key), 3)
+                    .coerceIn(1, 10)
+            }
+
+            /**
+             * How many connections this host allows right now, and how many are open. Counting
+             * rather than swapping a semaphore is what lets a downgrade survive: the connections
+             * already open stay open, and nothing new starts while they do.
+             */
+            private class HostGate(cap: Int) {
+                @Volatile var cap: Int = cap
+                @Volatile var active: Int = 0
+                /** Set by a refusal; the preference must never undo it for this session. */
+                @Volatile var downgraded: Boolean = false
+            }
+
+            /** One gate per host, shared by every chunk of every download from it. */
+            private val hostGates =
+                java.util.concurrent.ConcurrentHashMap<String, HostGate>()
+
+            private fun gateFor(host: String): HostGate {
+                val want = connectionCeiling()
+                val holder = hostGates.computeIfAbsent(host) { HostGate(want) }
+                // His setting is followed until the host refuses. After that the host's own limit
+                // is the smaller one, and reading the preference again must not raise it.
+                if (!holder.downgraded) {
+                    synchronized(holder) {
+                        if (!holder.downgraded) holder.cap = want
+                    }
+                }
+                return holder
+            }
+
+            /** Waits for a free connection to this host without holding a thread on it. */
+            private suspend fun acquire(holder: HostGate) {
+                while (true) {
+                    synchronized(holder) {
+                        if (holder.active < holder.cap) {
+                            holder.active++
+                            return
+                        }
+                    }
+                    kotlinx.coroutines.delay(50)
+                }
+            }
+
+            private fun release(holder: HostGate) {
+                synchronized(holder) {
+                    if (holder.active > 0) holder.active--
+                }
+            }
+
+            /**
+             * A refusal takes that host to one connection for the rest of the session. The
+             * connections already open finish on their own; the cap only stops new ones.
+             */
+            private fun lowerToSingleConnection(host: String) {
+                val holder = hostGates.computeIfAbsent(host) { HostGate(connectionCeiling()) }
+                synchronized(holder) {
+                    holder.downgraded = true
+                    holder.cap = 1
+                }
+            }
+        }
+
         /** returns what byte it has downloaded,
          * so start at 10 and download 4 bytes = return 14
          *
@@ -821,6 +915,40 @@ object VideoDownloadManager {
                 referer = referer,
                 verify = false
             )
+            // A refusal is not data. A busy host answers 503 or 429, and that body used to be
+            // written into the file at this chunk's offset, which is why a download came out
+            // corrupt instead of merely slow. It throws instead, so the chunk is retried.
+            if (request.code == 429 || request.code == 503) {
+                runCatching { request.body.close() }
+                // Item 41: only the host that refused is slowed down, and only for this session.
+                // The rest of the world keeps its three connections; this one drops to one, which
+                // is what the host is asking for.
+                runCatching { java.net.URI(url).host }.getOrNull()?.let { host ->
+                    lowerToSingleConnection(host)
+                }
+                throw java.io.IOException("host busy: ${request.code}")
+            }
+            // 416 is not a body to write, and a 200 to a ranged request is the whole file: it
+            // would be written at this chunk's offset and corrupt the download.
+            val partial = request.code == 206
+            val wholeFromZero = request.code == 200 && startByte == 0L
+            if (!partial && !wholeFromZero) {
+                runCatching { request.body.close() }
+                throw java.io.IOException("unexpected status ${request.code}")
+            }
+            if (partial) {
+                // The server may answer a range it was not asked for.
+                val answeredStart = request.headers["Content-Range"]
+                    ?.substringAfter("bytes", "")
+                    ?.trim()
+                    ?.substringBefore('-')
+                    ?.trim()
+                    ?.toLongOrNull()
+                if (answeredStart != null && answeredStart != startByte) {
+                    runCatching { request.body.close() }
+                    throw java.io.IOException("range starts at $answeredStart, asked $startByte")
+                }
+            }
             val requestStream = request.body.byteStream()
 
             var read: Int
@@ -841,7 +969,12 @@ object VideoDownloadManager {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                // The callback is what writes the file. Swallowing its failure let a full disk or
+                // a failed content:// write count as a finished chunk, and the episode was then
+                // stored as done with a short file. It is rethrown so the chunk is retried and,
+                // if it keeps failing, the download fails.
                 logError(t)
+                throw t
             } finally {
                 requestStream.closeQuietly()
             }
@@ -852,14 +985,25 @@ object VideoDownloadManager {
         /** retries the resolve n times and returns true if successful */
         suspend fun resolveSafe(
             index: Int,
-            retries: Int = 3,
+            retries: Int = 5,
             buffer: ByteArray,
+            /** Where to resume this chunk from, when the file has already moved past its start. */
+            startOverride: Long? = null,
             callback: (suspend CoroutineScope.(LazyStreamDownloadResponse) -> Unit)
         ): Boolean {
-            var start = chuckStartByte.getOrNull(index) ?: return false
+            if (chuckStartByte.getOrNull(index) == null) return false
+            var start = startOverride ?: chuckStartByte.getOrNull(index) ?: return false
             val end = chuckStartByte.getOrNull(index + 1)
 
+            // One host allows about three connections from the same address and answers the rest
+            // with a refusal, so the chunks of one file never open more than that at a time. The
+            // gate is per host, so a second download from a different host is not held up by it.
+            val host = runCatching { java.net.URI(url).host }.getOrNull() ?: url
+            val gate = gateFor(host)
             for (i in 0 until retries) {
+                // A refusal is answered with a pause, not with an immediate second attempt.
+                if (i > 0) kotlinx.coroutines.delay(1_000L * i)
+                acquire(gate)
                 try {
                     // in case
                     start = resolve(start, end, buffer, callback)
@@ -873,6 +1017,8 @@ object VideoDownloadManager {
                     return false
                 } catch (_: Throwable) {
                     continue
+                } finally {
+                    release(gate)
                 }
             }
             return false
@@ -991,6 +1137,23 @@ object VideoDownloadManager {
     }
 
 
+    /**
+     * A write that throws may still have put part of its bytes on disk. The file's own length is
+     * the only position that stays true then, so it becomes the write position and a retry resumes
+     * from the real end instead of appending past a gap.
+     */
+    private fun syncWrittenFromFile(
+        fileStream: OutputStream?,
+        stream: StreamData,
+        metadata: DownloadMetaData,
+    ) {
+        runCatching { fileStream?.flush() }
+        val length = runCatching { stream.file.lengthOrThrow() }.getOrNull() ?: return
+        if (length > metadata.bytesWritten) {
+            metadata.addBytesWritten(length - metadata.bytesWritten)
+        }
+    }
+
     /** download a file that consist of a single stream of data*/
     suspend fun downloadThing(
         context: Context,
@@ -1076,6 +1239,11 @@ object VideoDownloadManager {
 
             val currentMutex = Mutex()
             val current = (0 until items.size).iterator()
+            // A chunk that ran out of retries is retried at the end instead of failing the whole
+            // episode on the spot, and only one worker takes that pass so no chunk is written
+            // twice.
+            val failedChunks = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+            val retryPassTaken = java.util.concurrent.atomic.AtomicBoolean(false)
 
             val fileMutex = Mutex()
             // start to data
@@ -1129,12 +1297,20 @@ object VideoDownloadManager {
 
                                 if (response.startByte == metadata.bytesWritten) {
                                     // if we are first in the queue then write it directly
-                                    fileStream.write(
-                                        response.bytes,
-                                        0,
-                                        responseSize.toInt()
-                                    )
-                                    metadata.addBytesWritten(responseSize)
+                                    // A write that throws can still have left part of the chunk on
+                                    // disk, so the position is taken from the file itself before
+                                    // the failure unwinds, or the retry appends past a gap.
+                                    try {
+                                        fileStream.write(
+                                            response.bytes,
+                                            0,
+                                            responseSize.toInt()
+                                        )
+                                        metadata.addBytesWritten(responseSize)
+                                    } catch (t: Throwable) {
+                                        syncWrittenFromFile(fileStream, stream, metadata)
+                                        throw t
+                                    }
                                 } else {
                                     // otherwise append to queue, we need to clone the bytes as they will be overridden otherwise
                                     pendingData[response.startByte] =
@@ -1149,12 +1325,17 @@ object VideoDownloadManager {
 
                                     val size = pending.size
 
-                                    fileStream.write(
-                                        pending.bytes,
-                                        0,
-                                        size.toInt()
-                                    )
-                                    metadata.addBytesWritten(size)
+                                    try {
+                                        fileStream.write(
+                                            pending.bytes,
+                                            0,
+                                            size.toInt()
+                                        )
+                                        metadata.addBytesWritten(size)
+                                    } catch (t: Throwable) {
+                                        syncWrittenFromFile(fileStream, stream, metadata)
+                                        throw t
+                                    }
                                 }
                             }
                         }
@@ -1184,21 +1365,52 @@ object VideoDownloadManager {
                             continue
                         }
 
-                        // mutex just in case, we never want this to fail due to multithreading
+                        // mutex just in case, we never want this to fail due to multithreading.
+                        // The end of the iterator leaves the loop instead of returning from the
+                        // coroutine, so the retry pass below is reachable.
+                        var exhausted = false
                         val index = currentMutex.withLock {
-                            if (!current.hasNext()) return@launch
-                            current.nextInt()
-                        }
-
-                        // in case something has gone wrong set to failed if the fail is not caused by
-                        // user cancellation
-                        if (!items.resolveSafe(index, buffer = buffer, callback = callback)) {
-                            fileMutex.withLock {
-                                if (metadata.type != DownloadType.IsStopped) {
-                                    metadata.type = DownloadType.IsFailed
-                                }
+                            if (!current.hasNext()) {
+                                exhausted = true
+                                -1
+                            } else {
+                                current.nextInt()
                             }
-                            return@launch
+                        }
+                        if (exhausted) break
+
+                        // A chunk that failed is remembered, not fatal: the other chunks still
+                        // land and this one gets its second pass below.
+                        if (!items.resolveSafe(index, buffer = buffer, callback = callback)) {
+                            failedChunks.add(index)
+                        }
+                    }
+
+                    // Every chunk has been handed out, so this worker can take the retry pass.
+                    // The same buffer and callback are used, which is why it belongs here and
+                    // not after jobs.join(), where neither is in scope.
+                    if (isActive && failedChunks.isNotEmpty() &&
+                        retryPassTaken.compareAndSet(false, true)
+                    ) {
+                        for (index in failedChunks.toList()) {
+                            // A retried chunk must not be resolved from its original start: the
+                            // file may already hold part of it, and bytes under the write
+                            // position would be queued under starts that are already passed.
+                            val written = fileMutex.withLock { metadata.bytesWritten }
+                            val from = maxOf(items.chunkStartByte(index), written)
+                            val end = items.chunkEndByte(index)
+                            if (end != null && from >= end) {
+                                failedChunks.remove(index)
+                                continue
+                            }
+                            val ok = items.resolveSafe(
+                                index,
+                                retries = 2,
+                                buffer = buffer,
+                                startOverride = from,
+                                callback = callback
+                            )
+                            if (ok) failedChunks.remove(index)
                         }
                     }
                 }
@@ -1216,6 +1428,16 @@ object VideoDownloadManager {
             metadata.removeStopListener()
             if (!stream.exists) metadata.type = DownloadType.IsStopped
 
+            // Every other chunk got its data first; a chunk that still failed after its own
+            // retries fails the download now, and the file stays resumable.
+            if (failedChunks.isNotEmpty() && metadata.type != DownloadType.IsStopped) {
+                fileMutex.withLock {
+                    if (metadata.type != DownloadType.IsStopped) {
+                        metadata.type = DownloadType.IsFailed
+                    }
+                }
+            }
+
             if (metadata.type == DownloadType.IsFailed) {
                 return@withContext metadata.failedStatus()
             }
@@ -1228,6 +1450,27 @@ object VideoDownloadManager {
                 return@withContext DOWNLOAD_STOPPED
             }
 
+            // Every chunk may report done while one of them ended early: resolve() swallows a
+            // mid-stream error and returns what it read, and a single-chunk download has no end
+            // to compare against. The length the server promised is the check that catches it.
+            val promised = items.totalLength
+            if (promised != null && promised > 0 &&
+                (metadata.bytesDownloaded < promised || metadata.bytesWritten < promised)
+            ) {
+                fileMutex.withLock {
+                    if (metadata.type != DownloadType.IsStopped) {
+                        metadata.type = DownloadType.IsFailed
+                    }
+                }
+            }
+
+            // The check above is worth nothing if its result is thrown away: a file short of its
+            // promised length returns here, before it can be called done and stored with its own
+            // short size, which would make it look finished and get it deleted as watched.
+            if (metadata.type == DownloadType.IsFailed) {
+                return@withContext metadata.failedStatus()
+            }
+
             // in case the head request lies about content-size,
             // then we don't want shit output
             if (metadata.bytesDownloaded < minimumSize) {
@@ -1236,6 +1479,21 @@ object VideoDownloadManager {
                 metadata.onDelete()
                 stream.delete()
                 return@withContext DOWNLOAD_INVALID_INPUT
+            }
+
+            // The stored total can be an estimate (HLS) or zero, and isFinishedDownload must not
+            // call a finished file unfinished: the size actually written is the one that counts.
+            // totalBytes is set too, because updateFileInfo prefers it over the template's value.
+            metadata.totalBytes = metadata.bytesWritten
+            runCatching {
+                metadata.setDownloadFileInfoTemplate(
+                    DownloadedFileInfo(
+                        totalBytes = metadata.bytesWritten,
+                        relativePath = folder,
+                        displayName = displayName,
+                        basePath = basePath
+                    )
+                )
             }
 
             metadata.type = DownloadType.IsDone
@@ -1455,6 +1713,21 @@ object VideoDownloadManager {
                 return@withContext DOWNLOAD_STOPPED
             }
 
+            // The stored total can be an estimate (HLS) or zero, and isFinishedDownload must not
+            // call a finished file unfinished: the size actually written is the one that counts.
+            // totalBytes is set too, because updateFileInfo prefers it over the template's value.
+            metadata.totalBytes = metadata.bytesWritten
+            runCatching {
+                metadata.setDownloadFileInfoTemplate(
+                    DownloadedFileInfo(
+                        totalBytes = metadata.bytesWritten,
+                        relativePath = folder,
+                        displayName = displayName,
+                        basePath = basePath
+                    )
+                )
+            }
+
             metadata.type = DownloadType.IsDone
             return@withContext DOWNLOAD_SUCCESS
         } catch (t: Throwable) {
@@ -1585,16 +1858,60 @@ object VideoDownloadManager {
         }
     }
 
+    /** Bytes of slack the download buttons already allow when deciding a file is complete. */
+    private const val DOWNLOAD_COMPLETION_PADDING = 1024L
+
+    /**
+     * True only when download [id] is certainly finished and is the file at [uri].
+     * Anything uncertain - still downloading, paused, failed, another file, an unknown size -
+     * is false, because the caller deletes the file when this is true.
+     */
+    fun isFinishedDownload(context: Context, id: Int, uri: Uri): Boolean {
+        // The record's own file, never a lookalike.
+        val info = getDownloadFileInfo(context, id) ?: return false
+        if (info.path != uri) return false
+        // A download the app is still working on is never finished, whatever the bytes say.
+        when (downloadStatus[id]) {
+            null, DownloadType.IsDone -> Unit
+            else -> return false
+        }
+        if (info.totalBytes <= 0L) return false
+        // The same rule the download buttons use to show a completed file.
+        return info.fileLength > DOWNLOAD_COMPLETION_PADDING &&
+            info.fileLength + DOWNLOAD_COMPLETION_PADDING >= info.totalBytes
+    }
+
+    /**
+     * True only when this download is certainly finished on disk, by the same rule the download
+     * buttons use: a known size, the file at least that size, and nothing the app is still doing
+     * to it. A download still in progress, paused or failed is false - the downloader writes
+     * straight into the final file and keeps a failed or paused one so it can resume, so the
+     * file's existence alone says nothing.
+     */
+    fun isLanded(context: Context, id: Int): Boolean {
+        val info = getDownloadFileInfo(context, id) ?: return false
+        when (downloadStatus[id]) {
+            null, DownloadType.IsDone -> Unit
+            else -> return false
+        }
+        if (info.totalBytes <= 0L) return false
+        return info.fileLength > DOWNLOAD_COMPLETION_PADDING &&
+            info.fileLength + DOWNLOAD_COMPLETION_PADDING >= info.totalBytes
+    }
+
     fun deleteFilesAndUpdateSettings(
         context: Context,
         ids: Set<Int>,
         scope: CoroutineScope,
+        expectedFinishedFile: Uri? = null,
         onComplete: (Set<Int>) -> Unit = {}
     ) {
         scope.launchSafe(Dispatchers.IO) {
             val deleteJobs = ids.map { id ->
                 async {
-                    id to deleteFileAndUpdateSettings(context, id)
+                    val eligible = expectedFinishedFile == null ||
+                            (ids.size == 1 && isFinishedDownload(context, id, expectedFinishedFile))
+                    id to (eligible && deleteFileAndUpdateSettings(context, id))
                 }
             }
             val results = deleteJobs.awaitAll()
@@ -1617,7 +1934,13 @@ object VideoDownloadManager {
 
     private fun deleteFileAndUpdateSettings(context: Context, id: Int): Boolean {
         val success = deleteFile(context, id)
-        if (success) context.removeKey(KEY_DOWNLOAD_INFO, id.toString())
+        if (success) {
+            context.removeKey(KEY_DOWNLOAD_INFO, id.toString())
+            // After the record is gone, not inside deleteFile: a scan that won that race still
+            // counted the deleted episode as landed and the poster kept its old number for up to
+            // half a minute.
+            runCatching { SeriesStats.refreshDownloads() }
+        }
         return success
     }
 
@@ -1634,6 +1957,8 @@ object VideoDownloadManager {
             downloadProgressEvent.invoke(Triple(id, 0, 0))
             downloadStatusEvent.invoke(id to DownloadType.IsStopped)
             downloadDeleteEvent.invoke(id)
+            // The poster's number is refreshed by the caller, once the download record is gone too;
+            // asking here counted the episode as still landed.
         }
 
         return isFileDeleted
@@ -1721,6 +2046,8 @@ object VideoDownloadManager {
             downloadStatusEvent.invoke(Pair(id, status))
             downloadStatus[id] = status
             downloadEvent.invoke(Pair(id, DownloadActionType.Stop))
+            // A deleted or cancelled download takes its count with it.
+            runCatching { SeriesStats.refreshDownloads() }
 
             // Force refresh the queue when failed.
             // May lead to some redundant calls, but ensures that the queue is always up to date.
@@ -1769,7 +2096,24 @@ object VideoDownloadManager {
             downloadResumePackage: DownloadResumePackage,
             notificationCallback: (Int, Notification) -> Unit,
         ) {
-            val item = downloadResumePackage.item
+            // Item 27: a package reaches this point from the resume button and from storage after
+            // a restart, not only from a fresh download, so the server filter belongs here. A
+            // package the filter changes is not resumed where it stopped: it starts again from
+            // the first kept link, because the old file was written from a server he removed.
+            val keptLinks = LinkPreferences.apply(
+                context,
+                downloadResumePackage.item.source,
+                downloadResumePackage.item.links
+            )
+            if (keptLinks.isEmpty()) return
+            val resumePackage =
+                if (keptLinks.size == downloadResumePackage.item.links.size) {
+                    downloadResumePackage
+                } else {
+                    DownloadResumePackage(downloadResumePackage.item.copy(links = keptLinks), null)
+                }
+
+            val item = resumePackage.item
             val id = item.ep.id
             if (currentDownloads.value.contains(id)) { // IF IT IS ALREADY DOWNLOADING, RESUME IT
                 downloadEvent.invoke(id to DownloadActionType.Resume)
@@ -1781,9 +2125,9 @@ object VideoDownloadManager {
             }
 
             try {
-                for (index in (downloadResumePackage.linkIndex ?: 0) until item.links.size) {
+                for (index in (resumePackage.linkIndex ?: 0) until item.links.size) {
                     val link = item.links[index]
-                    val resume = downloadResumePackage.linkIndex == index
+                    val resume = resumePackage.linkIndex == index
 
                     setKey(
                         KEY_RESUME_PACKAGES,
@@ -1839,11 +2183,19 @@ object VideoDownloadManager {
         ) {
             try {
                 if (info != null) {
-                    getDownloadResumePackage(context, info.ep.id)?.let { dpkg ->
-                        downloadFromResume(dpkg) { id, notification ->
-                            displayNotification(context, id, notification)
+                    getDownloadResumePackage(context, info.ep.id)
+                        // Item 27: the package may still carry a server he has since hidden, or
+                        // one he replaced in the picker. Its links are filtered the same way the
+                        // picker's are, and a package that changes is not resumed at all.
+                        ?.takeIf { dpkg ->
+                            val kept = LinkPreferences.apply(context, info.source, dpkg.item.links)
+                            kept.isNotEmpty() && kept.size == dpkg.item.links.size
                         }
-                    } ?: run {
+                        ?.let { dpkg ->
+                            downloadFromResume(dpkg) { id, notification ->
+                                displayNotification(context, id, notification)
+                            }
+                        } ?: run {
                         if (info.links.isEmpty()) return
                         downloadFromResume(
                             DownloadResumePackage(info, null)
@@ -1883,7 +2235,11 @@ object VideoDownloadManager {
                     downloadEpisodeWithoutLinks()
                 } else if (downloadQueueWrapper.downloadItem?.links != null) {
                     downloadEpisodeWithLinks(
-                        sortUrls(downloadQueueWrapper.downloadItem.links.toSet()),
+                        LinkPreferences.apply(
+                            context,
+                            downloadQueueWrapper.downloadItem.apiName,
+                            sortUrls(downloadQueueWrapper.downloadItem.links.toSet())
+                        ),
                         downloadQueueWrapper.downloadItem.subs
                     )
                 }
@@ -1920,7 +2276,8 @@ object VideoDownloadManager {
                         name = downloadItem.episode.name,
                         poster = downloadItem.episode.poster,
                         episode = downloadItem.episode.episode,
-                        season = downloadItem.episode.season,
+                        season = downloadItem.episode.season
+                            ?: downloadItem.episode.seasonIndex,
                         id = downloadItem.episode.id,
                         parentId = downloadItem.resultId,
                         score = downloadItem.episode.score,
@@ -2081,10 +2438,16 @@ object VideoDownloadManager {
                 )
             }
 
-            val sortedLinks = currentLinks.sortedBy { link ->
-                // Negative, because the highest priority should be first
-                -getLinkPriority(profile.id, link)
-            }
+            // Item 27: a server he put away is never downloaded, and his order is applied after
+            // the priority sort so a promoted server really is the one picked.
+            val sortedLinks = LinkPreferences.apply(
+                context,
+                downloadQueueWrapper.downloadItem?.apiName,
+                currentLinks.sortedBy { link ->
+                    // Negative, because the highest priority should be first
+                    -getLinkPriority(profile.id, link)
+                }
+            )
 
             downloadEpisodeWithLinks(
                 sortedLinks,

@@ -130,9 +130,18 @@ object DownloadButtonSetup {
 
                     val items = mutableListOf<ExtractorUri>()
                     val allRelevantEpisodes =
-                        episodes?.sortedWith(compareBy<DownloadObjects.DownloadEpisodeCached> {
-                            it.season ?: 0
-                        }.thenBy { it.episode })
+                        episodes
+                            // A social folder's children are qualities of one video, not episodes
+                            // of a series: playing one of them queued the other as the next
+                            // episode, so finishing 1080p started 720p of the same video.
+                            ?.filter {
+                                !com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(
+                                    parent.apiName
+                                ) || it.id == click.data.id
+                            }
+                            ?.sortedWith(compareBy<DownloadObjects.DownloadEpisodeCached> {
+                                it.season ?: 0
+                            }.thenBy { it.episode })
 
                     allRelevantEpisodes?.forEach {
                         val keyInfo = getKey<DownloadObjects.DownloadedFileInfo>(

@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
 import com.lagradost.cloudstream3.LoadResponse
@@ -90,12 +91,11 @@ open class ParentItemAdapter(
         item: HomeViewModel.ExpandableHomepageList,
         position: Int
     ) {
-        val startFocus = R.id.nav_rail_view
-        val endFocus = FOCUS_SELF
         val binding = holder.view
         if (binding !is HomepageParentBinding) return
         val info = item.list
         binding.apply {
+            val (nextLeft, nextRight) = rowFocusTargets(homeChildRecyclerview)
             val currentAdapter = homeChildRecyclerview.adapter as? HomeChildItemAdapter
             if (currentAdapter == null) {
                 homeChildRecyclerview.setRecycledViewPool(HomeChildItemAdapter.sharedPool)
@@ -122,11 +122,20 @@ open class ParentItemAdapter(
 
             homeChildRecyclerview.setLinearListLayout(
                 isHorizontal = true,
-                nextLeft = startFocus,
-                nextRight = endFocus,
+                nextLeft = nextLeft,
+                nextRight = nextRight,
             )
             homeChildMoreInfo.text = info.name
+            // A row that came back with no items keeps its title (the adapter sorts empty rows
+            // last, it does not drop them) and there is nothing in the list below it to draw the
+            // highlight on, so its down key points at nothing and falls through to the next row
+            // instead of stopping on an empty list.
+            homeChildMoreInfo.nextFocusDownId =
+                if (info.list.isEmpty()) View.NO_ID else R.id.home_child_recyclerview
 
+            // The row's RecyclerView is bound again every time the parent recycles it, and each
+            // bind used to add another listener and never remove it: the list grew with scrolling.
+            homeChildRecyclerview.clearOnScrollListeners()
             homeChildRecyclerview.addOnScrollListener(object :
                 RecyclerView.OnScrollListener() {
                 var expandCount = 0
@@ -159,10 +168,10 @@ open class ParentItemAdapter(
             })
 
             //(recyclerView.adapter as HomeChildItemAdapter).notifyDataSetChanged()
-            if (isLayout(PHONE or EMULATOR)) {
-                homeChildMoreInfo.setOnClickListener {
-                    moreInfoClickCallback.invoke(item)
-                }
+            // N4: the arrow exists in the television layout too, and it was left without a
+            // listener there.
+            homeChildMoreInfo.setOnClickListener {
+                moreInfoClickCallback.invoke(item)
             }
         }
     }
@@ -184,6 +193,29 @@ open class ParentItemAdapter(
         }
 
         return ParentItemHolder(binding)
+    }
+}
+
+/**
+ * The two focus targets a horizontal row hands to setLinearListLayout, in the order it reads them.
+ *
+ * LinearListLayout maps Start to nextFocusRight when it is RTL and to nextFocusLeft otherwise, and
+ * MainActivity swaps left and right before dispatching, so a fixed pair left the remote unable to
+ * leave a row toward the rail in Arabic: one direction did nothing and the other jumped across the
+ * screen. The pair is swapped here instead, and LinearListLayout's own mapping is left alone - it is
+ * what makes the rail, the chips, the bell and the hero carousel correct in both directions.
+ */
+internal fun rowFocusTargets(view: View): Pair<Int, Int> {
+    val own = ViewCompat.getLayoutDirection(view)
+    val rtl = when (own) {
+        ViewCompat.LAYOUT_DIRECTION_RTL -> true
+        ViewCompat.LAYOUT_DIRECTION_LTR -> false
+        else -> view.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    }
+    return if (rtl) {
+        FOCUS_SELF to R.id.nav_rail_view
+    } else {
+        R.id.nav_rail_view to FOCUS_SELF
     }
 }
 

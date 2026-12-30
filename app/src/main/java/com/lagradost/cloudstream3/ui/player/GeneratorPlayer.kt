@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Spanned
+import android.text.format.Formatter.formatFileSize
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
@@ -84,10 +86,12 @@ import com.lagradost.cloudstream3.ui.player.source_priority.ProfileSettings
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper.getLinkPriority
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
+import com.lagradost.cloudstream3.ui.player.translation.MachineSubtitleTranslator
 import com.lagradost.cloudstream3.ui.result.ACTION_CLICK_DEFAULT
 import com.lagradost.cloudstream3.ui.result.EpisodeAdapter
 import com.lagradost.cloudstream3.ui.result.FOCUS_SELF
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
+import com.lagradost.cloudstream3.ui.result.VideoWatchState
 import com.lagradost.cloudstream3.ui.result.ResultFragment
 import com.lagradost.cloudstream3.ui.result.ResultFragment.bindLogo
 import com.lagradost.cloudstream3.ui.result.ResultViewModel2
@@ -112,6 +116,8 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.getViewPos
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.LinkPreferences
+import com.lagradost.cloudstream3.utils.ServerMemory
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
@@ -126,20 +132,30 @@ import com.lagradost.cloudstream3.utils.UIHelper.popCurrentPage
 import com.lagradost.cloudstream3.utils.UIHelper.showProgress
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
 import com.lagradost.cloudstream3.utils.downloader.DownloadUtils.getImageBitmapFromUrl
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import com.lagradost.cloudstream3.utils.setText
 import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
 import com.lagradost.safefile.SafeFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.Serializable
 import java.lang.ref.WeakReference
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** The one language this feature produces, and the one a machine translation never touches. */
+private const val ARABIC_LANGUAGE_TAG = "ar"
 
 @OptIn(UnstableApi::class)
 class GeneratorPlayer : FullScreenPlayer() {
@@ -180,17 +196,58 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
+
+    /** Size of the video currently playing, when the link type can report one. */
+    private var currentVideoSize: Long? = null
+    private var currentVideoSizeUrl: String? = null
+
+    /** Links that answered a size request with nothing, so a refusing host is asked once. */
+    private val linkSizeRefusals = mutableSetOf<String>()
+
+    /** Which episode load [linkSizeRefusals] belongs to; a new one starts with an empty set. */
+    private var linkSizeRefusalsInstance = -1
+
+    private var watchedHandled = false
+    private var watchedDownload: Pair<Int, Uri>? = null
+
+    /**
+     * The social folder's videos that crossed the watched point in this player.
+     *
+     * Their files belong to the social downloader, not the download manager, so they are deleted
+     * here under the same delete-after-watched setting as any episode. One slot was enough while a
+     * single file was all the player ever got; with the folder handed over as a list, every file he
+     * passed marked itself watched and only the last one was ever deleted, so an earlier watched
+     * file stayed on disk for good. A set keeps every file that crossed, and the deletion still
+     * happens after Media3 has let go of them - a file deleted at the moment it crosses is a file
+     * still playing.
+     */
+    private val watchedSocialIds =
+        java.util.Collections.synchronizedSet(mutableSetOf<Int>())
     private var currentSelectedSubtitles: SubtitleData? = null
+
+    /** Machine Arabic translation of the selected track; off until the user turns it on. */
+    private val machineTranslator = MachineSubtitleTranslator().apply {
+        // Once per episode each, from the translator's own thread; showToast moves it to the UI
+        // thread. Two lines, because a missing model and a missing engine are not the same fault.
+        onModelUnavailable = { showToast(R.string.machine_translate_needs_network_once) }
+        onEngineUnavailable = { showToast(R.string.machine_translate_unavailable) }
+    }
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
     override fun orientationPinKeys(): Pair<String, String>? {
         if (!::viewModel.isInitialized) return null
         val state = viewModel.state.generatorState ?: return null
-        val response = state.response ?: return null
-        val seriesKey = "${response.apiName}|${response.url}"
-        val episode = state.meta as? ResultEpisode ?: return seriesKey to seriesKey
-        return seriesKey to "$seriesKey|${episode.season ?: 0}|${episode.episode}"
+        // Repo playback gives a ResultEpisode; downloaded files give an ExtractorUri. Both carry the
+        // episode id and the parent id, so a downloaded episode is pinnable too, and keying the
+        // series on the parent id keeps one pin across streaming and downloads.
+        val meta = state.meta
+        val episodeId = (meta as? ResultEpisode)?.id ?: (meta as? ExtractorUri)?.id
+        val parentId = (meta as? ResultEpisode)?.parentId ?: (meta as? ExtractorUri)?.parentId
+        val seriesKey = parentId?.let { "parent:$it" } ?: return null
+        // episode.id is the app's own per-episode identity, the same one used for watch positions.
+        val episodeKey = episodeId?.let { "ep:$it" } ?: seriesKey
+        return seriesKey to episodeKey
     }
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
@@ -224,7 +281,185 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         currentSelectedSubtitles = subtitle
         //Log.i(TAG, "setSubtitles = $subtitle")
+        updateMachineTranslation()
         return player.setPreferredSubtitles(subtitle)
+    }
+
+    /** True when the user asked for machine Arabic subtitles; the button and the setting share it. */
+    /** Item 16's switch: off means the pair is off everywhere, not only its drawing. */
+    private fun pairOn(): Boolean = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+        com.lagradost.cloudstream3.utils.FeatureFlags.SUBTITLE_PAIR
+    )
+
+    private fun machineTranslationEnabled(): Boolean {
+        val ctx = context ?: return false
+        return PreferenceManager.getDefaultSharedPreferences(ctx)
+            .getBoolean(getString(R.string.machine_translate_enabled_key), false)
+    }
+
+    private fun setMachineTranslationEnabled(enabled: Boolean) {
+        val ctx = context ?: return
+        PreferenceManager.getDefaultSharedPreferences(ctx).edit()
+            .putBoolean(getString(R.string.machine_translate_enabled_key), enabled).apply()
+    }
+
+    /** True when translating this track would mean anything: it is not Arabic and it is known. */
+    private fun SubtitleData.isTranslatable(): Boolean {
+        val tag = getIETF_tag()?.substringBefore('-')?.lowercase()?.takeIf { it.isNotBlank() }
+        // No tag is read as English, exactly how the translator reads it, so the untagged
+        // English track his sources ship is offered instead of filtered out.
+        return tag == null || tag != ARABIC_LANGUAGE_TAG
+    }
+
+    /**
+     * True when there is a subtitle worth translating: something to translate at all, and not
+     * only a human Arabic track, which is never translated.
+     */
+    private fun hasTranslatableSubtitle(): Boolean =
+        viewModel.state.subtitles.any { it.isTranslatable() }
+
+    /**
+     * Hands the selected track to the translator, or takes it away. A human Arabic track is never
+     * translated, which is what keeps it the preferred one.
+     */
+    private fun updateMachineTranslation() {
+        if (!::viewModel.isInitialized) return
+        val subtitle = currentSelectedSubtitles
+        val pairOn = pairOn()
+        playerBinding?.playerTranslateBtt?.apply {
+            // The pair switch alone decides whether the button exists. Hiding it on a film with
+            // no subtitle left him with no button to find and no way to ask why. Through the strip,
+            // so a button he took out does not come back on the next subtitle update.
+            PlayerButtonStrip.apply(this, pairOn)
+            // The same test the press uses, so the button is dimmed exactly when pressing it
+            // would answer "nothing to translate".
+            val hasTrack = hasTranslatableSubtitle()
+            alpha = when {
+                !hasTrack -> 0.4f
+                machineTranslationEnabled() -> 1f
+                else -> 0.55f
+            }
+        }
+        // The first entry in his order is the one that starts: with ai first, a translatable
+        // track turns the machine Arabic on by itself when the episode loads.
+        if (pairOn && !machineTranslationEnabled() && aiFirst() && subtitle != null &&
+            subtitle.isTranslatable() && !pairAppliedForEpisode
+        ) {
+            pairAppliedForEpisode = true
+            setMachineTranslationEnabled(true)
+        }
+        if (pairOn && machineTranslationEnabled() && subtitle != null && subtitle.isTranslatable()) {
+            val started = machineTranslator.start(
+                viewModel.state.instance,
+                subtitle.getIETF_tag()
+            )
+            // Switched on mid-episode: hand over the cues the decoder has already parsed, so the
+            // work starts from the whole file instead of only what is decoded from here on.
+            if (started) {
+                player.getSubtitleCues().forEach { cue -> machineTranslator.noteCues(cue.text) }
+            }
+        } else {
+            machineTranslator.stop()
+        }
+    }
+
+    /**
+     * Item 25's pair: which of the two subtitle entries comes first, and therefore which one turns
+     * on by itself. «بشرية» is the source's own track, «ai» is the machine Arabic drawn over it.
+     */
+    private fun subsPairKey() = "subs_pair_ai_first"
+
+    private fun aiFirst(): Boolean = context?.let {
+        androidx.preference.PreferenceManager.getDefaultSharedPreferences(it)
+            .getBoolean(subsPairKey(), false)
+    } ?: false
+
+    private fun setAiFirst(value: Boolean) {
+        context?.let {
+            androidx.preference.PreferenceManager.getDefaultSharedPreferences(it)
+                .edit().putBoolean(subsPairKey(), value).apply()
+        }
+    }
+
+    override fun onMachineTranslateLongPressed() {
+        val ctx = context ?: return
+        val human = ctx.getString(R.string.subs_kind_human)
+        val ai = ctx.getString(R.string.subs_kind_ai)
+        // His order, first row first, and the one on now marked.
+        val entries = if (aiFirst()) listOf(ai, human) else listOf(human, ai)
+        if (!pairOn()) return
+        // The row that is on follows the translator, not the preference: with the Arabic track
+        // selected and ai still preferred, nothing is being translated.
+        val onNow = if (machineTranslationEnabled() &&
+            currentSelectedSubtitles?.isTranslatable() == true
+        ) ai else human
+        val currentMark = ctx.getString(R.string.subs_pair_current)
+        androidx.appcompat.app.AlertDialog.Builder(ctx)
+            .setTitle(R.string.subs_pair_title)
+            .setItems(entries.map { if (it == onNow) "$it  ·  $currentMark" else it }.toTypedArray()) { _, which ->
+                val picked = entries.getOrNull(which) ?: return@setItems
+                val wantAi = picked == ai
+                setAiFirst(wantAi)
+                if (wantAi) {
+                    // Picking ai is a choice to translate now, not only an order: it picks a
+                    // track worth translating the way a press does, and says so when there is
+                    // none, instead of drawing an enabled button that does nothing.
+                    if (!hasTranslatableSubtitle()) {
+                        setMachineTranslationEnabled(false)
+                        updateMachineTranslation()
+                        showToast(R.string.machine_translate_nothing_to_translate)
+                        return@setItems
+                    }
+                    pairAppliedForEpisode = true
+                    setMachineTranslationEnabled(true)
+                    selectTranslatableSubtitle()
+                } else {
+                    setMachineTranslationEnabled(false)
+                }
+                updateMachineTranslation()
+            }
+            .show()
+    }
+
+    override fun onMachineTranslatePressed() {
+        if (!pairOn()) return
+        if (!hasTranslatableSubtitle()) {
+            // A dimmed button only explains itself: nothing to translate means the press says so
+            // and changes no state, whatever the preference already says.
+            showToast(R.string.machine_translate_nothing_to_translate)
+            return
+        }
+        val enabled = !machineTranslationEnabled()
+        // A press after a failed download tries again and can speak again: the one-attempt rule is
+        // for cues, not for his own press, which otherwise did nothing and said nothing.
+        if (enabled) machineTranslator.retryAfterFailure()
+        // His own press is the last word for this episode, in both directions. Without this the
+        // ai-first order is re-applied on the very next update and a press that turned it off
+        // looks dead, because it turns itself back on.
+        pairAppliedForEpisode = true
+        setMachineTranslationEnabled(enabled)
+        if (enabled) selectTranslatableSubtitle()
+        updateMachineTranslation()
+    }
+
+    /**
+     * When the track playing is Arabic, or none is chosen, turning machine translation on picks a
+     * track worth translating. An Arabic track is left alone unless the user asks for this.
+     */
+    private fun selectTranslatableSubtitle() {
+        val current = currentSelectedSubtitles
+        if (current != null && current.isTranslatable()) return
+        val candidate = viewModel.state.subtitles
+            .filter { it.isTranslatable() }
+            .sortedBy { if (it.getIETF_tag()?.startsWith("en") == true) 0 else 1 }
+            .firstOrNull()
+            ?: return
+        val ctx = context ?: return
+        if (setSubtitles(candidate, false)) {
+            player.saveData()
+            player.reloadPlayer(ctx)
+            player.handleEvent(CSPlayerEvent.Play)
+        }
     }
 
     override fun embeddedSubtitlesFetched(subtitles: List<SubtitleData>) {
@@ -233,8 +468,18 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     override fun onTracksInfoChanged() {
         val tracks = player.getVideoTracks()
-        playerBinding?.playerTracksBtt?.isVisible =
-            tracks.allVideoTracks.size > 1 || tracks.allAudioTracks.size > 1
+        // His rule: the button appears when there is something in it he can change - more than one
+        // quality, more than one audio track, or a subtitle track at all - and never when there is
+        // only one of each. Counted by what he would see, not by how many entries the list holds: a
+        // single quality can arrive as several entries, and those are one choice, not two.
+        val qualities = tracks.allVideoTracks
+            .mapNotNull { it.height ?: it.width ?: it.id }.distinct()
+        val audios = tracks.allAudioTracks
+            .mapNotNull { it.language ?: it.label ?: it.id }.distinct()
+        PlayerButtonStrip.apply(
+            playerBinding?.playerTracksBtt,
+            qualities.size > 1 || audios.size > 1 || tracks.allTextTracks.isNotEmpty()
+        )
         // Only set the preferred language if it is available.
         // Otherwise, it may give some users audio track init failed!
         if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
@@ -264,6 +509,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private var currentVerifyLink: Job? = null
+
+    /** The order is applied once per episode, so it cannot fight him turning it off. */
+    private var pairAppliedForEpisode = false
 
     private fun loadExtractorJob(extractorLink: ExtractorLink?) {
         currentVerifyLink?.cancel()
@@ -524,7 +772,11 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         // uiReset() // Removed due to UX
 
+        if (!sameEpisode) watchedHandled = false
+        // A new episode gets the order applied again; turning ai off lasts for this episode.
+        if (!sameEpisode) pairAppliedForEpisode = false
         currentSelectedLink = link
+        requestVideoSize(link.first)
         //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
@@ -1069,6 +1321,24 @@ class GeneratorPlayer : FullScreenPlayer() {
                     activity?.hideSystemUI()
                 }
 
+                // Machine translation of a non-Arabic track, offered as its own entry so it can
+                // never be mistaken for a human Arabic subtitle.
+                if (pairOn() && viewModel.state.subtitles.any { it.isTranslatable() }) {
+                    val machineFooter: TextView = layoutInflater.inflate(
+                        R.layout.sort_bottom_footer_add_choice, null
+                    ) as TextView
+
+                    machineFooter.text = ctx.getString(R.string.machine_translate_entry)
+                    machineFooter.setOnClickListener {
+                        setMachineTranslationEnabled(true)
+                        sourceDialog.dismissSafe(activity)
+                        selectSourceDialog = null
+                        selectTranslatableSubtitle()
+                        updateMachineTranslation()
+                    }
+                    subtitleList.addFooterView(machineFooter)
+                }
+
                 if (subsProvidersIsActive) {
                     val currentLoadResponse = viewModel.state.generatorState?.response
 
@@ -1128,13 +1398,108 @@ class GeneratorPlayer : FullScreenPlayer() {
                 // Filtered and sorted links
                 var currentHiddenFooter: View? = null
                 var filteredLinks: List<DisplayLink> = emptyList()
+                // Sizes learned while this dialog is open, and the rows the adapter reads: a row
+                // gains its size in place as an answer lands, and a row that never gets one keeps
+                // exactly the text it has today.
+                val knownSizes = mutableMapOf<String, Long>()
+                val rowTexts = mutableListOf<String>()
+                var sizeJob: Job? = null
+                // A name that already carries a size (Gofile, HubCloud) is left alone.
+                val sizeInName =
+                    Regex("""\[\s*\d+(?:[.,]\d+)?\s*[KMGTP]?i?B\s*\]""", RegexOption.IGNORE_CASE)
+
+                fun rowText(displayLink: DisplayLink): String {
+                    val (link, uri) = displayLink.link
+                    val name = link?.name ?: uri?.name ?: "NULL"
+                    val base = "$name ${Qualities.getStringByInt(link?.quality)}"
+                    // A name that already carries a size is left alone, whoever filled knownSizes.
+                    if (sizeInName.containsMatchIn(name)) return base
+                    val size = link?.let { knownSizes[it.url] }?.let { formatFileSize(ctx, it) }
+                    return if (size == null) base else "$base $size"
+                }
+
+                /**
+                 * One head request per visible direct-video row, four at a time, three seconds
+                 * each. Nothing waits for them: the list is already drawn, and a row only changes
+                 * if a size arrives. The batch dies with the dialog.
+                 */
+                fun requestLinkSizes(adapter: ArrayAdapter<String>) {
+                    // A refusal belongs to the load it came from, and every episode load bumps
+                    // state.instance, so a new episode asks again and the set cannot grow forever.
+                    val episodeLoad = viewModel.state.instance
+                    if (episodeLoad != linkSizeRefusalsInstance) {
+                        linkSizeRefusals.clear()
+                        linkSizeRefusalsInstance = episodeLoad
+                    }
+
+                    val wanted = filteredLinks.mapNotNull { it.link.first }
+                        .filter {
+                            it.type == ExtractorLinkType.VIDEO &&
+                                    it.url !in linkSizeRefusals &&
+                                    it.url !in knownSizes &&
+                                    !sizeInName.containsMatchIn(it.name)
+                        }
+                        .distinctBy { it.url }
+                    if (wanted.isEmpty()) return
+
+                    sizeJob = viewModel.viewModelScope.launch {
+                        for (batch in wanted.chunked(4)) {
+                            if (!isActive || selectSourceDialog !== sourceDialog) return@launch
+
+                            val answers = batch.map { link ->
+                                async(Dispatchers.IO) {
+                                    link.url to runCatching { link.getVideoSize() }.getOrNull()
+                                }
+                            }.awaitAll()
+
+                            if (!isActive || selectSourceDialog !== sourceDialog) return@launch
+
+                            answers.forEach { (url, size) ->
+                                if (size == null) linkSizeRefusals.add(url)
+                                else knownSizes[url] = size
+                            }
+
+                            // Same rows, same order, same look; only the size is new.
+                            rowTexts.clear()
+                            filteredLinks.forEach { rowTexts.add(rowText(it)) }
+                            adapter.notifyDataSetChanged()
+                        }
+                    }
+                }
 
                 fun refreshLinks(qualityProfile: Int) {
+                    sizeJob?.cancel()
                     val currentLinkUsed = currentSelectedLink
+                    // The playing row was already measured for the player, so reuse that number.
+                    currentLinkUsed?.first?.url?.let { url ->
+                        if (url == currentVideoSizeUrl) {
+                            currentVideoSize?.let { knownSizes[url] = it }
+                        }
+                    }
                     // Always display current linkFooter
                     val sortedLinks = viewModel.state.sortLinks(qualityProfile)
 
-                    filteredLinks = sortedLinks.filter { it.shouldUseLink || it.link == currentLinkUsed }
+                    // A hide made from a row's long-press takes the row out of the list now, not on
+                    // the next load: the same stored choice the loader filters with is read here.
+                    val apiForFilter = viewModel.state.apiName
+                    val hideFilterOn =
+                        com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                            com.lagradost.cloudstream3.utils.FeatureFlags.SERVER_FILTER
+                        )
+                    filteredLinks = sortedLinks
+                        .filter { it.shouldUseLink || it.link == currentLinkUsed }
+                        .filter { display ->
+                            // With the server-filter switch off nothing is hidden here either, so
+                            // the player shows the same rows the download picker does.
+                            if (!hideFilterOn) return@filter true
+                            val video = display.link.first
+                            val other = display.link.second
+                            val name = (video?.name ?: other?.name ?: "").trim()
+                            !LinkPreferences.isServerHidden(apiForFilter, name) &&
+                                    (video?.quality?.let {
+                                        !LinkPreferences.isQualityHidden(apiForFilter, it)
+                                    } ?: true)
+                        }
 
                     if (sortedLinks.isEmpty()) {
                         sourceDialog.findViewById<LinearLayout>(R.id.sort_sources_holder)?.isGone =
@@ -1143,36 +1508,129 @@ class GeneratorPlayer : FullScreenPlayer() {
                         startSource = filteredLinks.indexOfFirst { it.link == currentLinkUsed }
                         sourceIndex = startSource
 
+                        rowTexts.clear()
+                        filteredLinks.forEach { rowTexts.add(rowText(it)) }
                         val sourcesArrayAdapter =
-                            ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
-
-                        sourcesArrayAdapter.addAll(filteredLinks.map { displayLink ->
-                            val (link, uri) = displayLink.link
-                            val name = link?.name ?: uri?.name ?: "NULL"
-                            "$name ${Qualities.getStringByInt(link?.quality)}"
-                        })
+                            ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice, rowTexts)
 
                         providerList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
                         providerList.adapter = sourcesArrayAdapter
                         providerList.setSelection(sourceIndex)
                         providerList.setItemChecked(sourceIndex, true)
 
+                        requestLinkSizes(sourcesArrayAdapter)
+
                         providerList.setOnItemClickListener { _, _, which, _ ->
                             sourceIndex = which
                             providerList.setItemChecked(which, true)
+                            // Item 30: what he picked here is what this episode starts on next time.
+                            filteredLinks.getOrNull(which)?.link?.let { picked ->
+                                // The extension, series and episode identity comes from the state and
+                                // the metadata helper: the load response is not in scope here.
+                                val episodeMeta = getMetaData()
+                                ServerMemory.remember(
+                                    viewModel.state.apiName,
+                                    viewModel.state.generatorState?.response?.url,
+                                    episodeMeta.season,
+                                    episodeMeta.episode,
+                                    serverNameOf(picked)
+                                )
+                            }
                         }
 
                         providerList.setOnItemLongClickListener { _, _, position, _ ->
-                            sortedLinks.getOrNull(position)?.link?.first?.url?.let {
-                                clipboardHelper(
-                                    txt(R.string.video_source),
-                                    it
+                            // The rows are the filtered list, so the link under the finger is the
+                            // filtered one. Reading sortedLinks picked another link from the first
+                            // hidden row down.
+                            val display = filteredLinks.getOrNull(position)
+                                ?: return@setOnItemLongClickListener true
+                            val video = display.link.first
+                            val other = display.link.second
+                            val serverName = (video?.name ?: other?.name ?: "").trim()
+                            val quality = video?.quality
+                            val api = viewModel.state.apiName
+
+                            // Checkboxes, already ticked for whatever is hidden now, so the same
+                            // row both puts a server away and brings it back. Ordering is the third
+                            // button: the row goes to the top of his own order.
+                            // With the server-filter switch off nothing is hidden anywhere, so the
+                            // checkboxes are not offered: ticking one would toast "removed" and the
+                            // row would stay.
+                            val hideOffered =
+                                com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                                    com.lagradost.cloudstream3.utils.FeatureFlags.SERVER_FILTER
                                 )
+                            val labels = arrayListOf<String>()
+                            val ticked = arrayListOf<Boolean>()
+                            if (hideOffered) {
+                                labels.add(ctx.getString(R.string.link_hide_server, serverName))
+                                ticked.add(LinkPreferences.isServerHidden(api, serverName))
+                                if (quality != null) {
+                                    labels.add(
+                                        ctx.getString(
+                                            R.string.link_hide_quality,
+                                            Qualities.getStringByInt(quality)
+                                        )
+                                    )
+                                    ticked.add(LinkPreferences.isQualityHidden(api, quality))
+                                }
                             }
+                            val checkedNow = ticked.toBooleanArray()
+
+                            val dialog = androidx.appcompat.app.AlertDialog.Builder(ctx)
+                                .setTitle(R.string.link_hide_option)
+                            if (labels.isNotEmpty()) {
+                                dialog.setMultiChoiceItems(
+                                    labels.toTypedArray(),
+                                    checkedNow
+                                ) { _, which, isChecked ->
+                                    checkedNow[which] = isChecked
+                                }
+                            }
+                            dialog
+                                .setNeutralButton(R.string.link_order_option) { _, _ ->
+                                    LinkPreferences.promote(api, serverName)
+                                    showToast(R.string.link_ordered)
+                                    viewModel.state.clearSortedLinksCache()
+                                    refreshLinks(currentQualityProfile)
+                                }
+                            // Only offered when the hide rows are: an OK that applies nothing would
+                            // be a button that does nothing.
+                            if (hideOffered) {
+                                dialog.setPositiveButton(R.string.ok) { _, _ ->
+                                    if (checkedNow.getOrElse(0) { false }) {
+                                        LinkPreferences.hideServer(api, serverName)
+                                    } else {
+                                        LinkPreferences.unhideServer(api, serverName)
+                                    }
+                                    if (quality != null) {
+                                        if (checkedNow.getOrElse(1) { false }) {
+                                            LinkPreferences.hideQuality(api, quality)
+                                        } else {
+                                            LinkPreferences.unhideQuality(api, quality)
+                                        }
+                                    }
+                                    showToast(R.string.link_hidden)
+                                    viewModel.state.clearSortedLinksCache()
+                                    refreshLinks(currentQualityProfile)
+                                }
+                            }
+                            dialog
+                                .setNegativeButton(R.string.link_copy) { _, _ ->
+                                    val url = video?.url ?: other?.uri?.toString()
+                                    if (url != null) {
+                                        clipboardHelper(txt(R.string.video_source), url)
+                                    }
+                                }
+                                .show()
                             true
                         }
 
-                        val hiddenLinks = sortedLinks.size - filteredLinks.size
+                        // Counted from what he actually put away, not from the list delta: hidden
+                        // links never reach the player's list on a later open, so the delta is zero
+                        // and the footer - the only way back - would never draw.
+                        val hiddenLinks =
+                            LinkPreferences.hiddenCount(viewModel.state.apiName)
                         providerList.removeFooterView(currentHiddenFooter)
 
                         if (hiddenLinks > 0) {
@@ -1189,6 +1647,17 @@ class GeneratorPlayer : FullScreenPlayer() {
                             hiddenLinksFooter.text = hiddenLinksText
                             hiddenLinksFooter.setCompoundDrawables(null, null, null, null)
                             hiddenLinksFooter.setTypeface(null, Typeface.ITALIC)
+                            // A hidden row is not in the list, so it cannot be long-pressed to come
+                            // back. The footer is the way back: it puts everything away for this
+                            // extension back and rebuilds the list.
+                            hiddenLinksFooter.setOnClickListener {
+                                val api = viewModel.state.apiName
+                                LinkPreferences.clear(api)
+                                LinkPreferences.clearOrder(api)
+                                viewModel.state.clearSortedLinksCache()
+                                showToast(R.string.link_reset_done)
+                                refreshLinks(currentQualityProfile)
+                            }
                         }
                     }
                 }
@@ -1196,6 +1665,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 refreshLinks(currentQualityProfile)
 
                 sourceDialog.setOnDismissListener {
+                    sizeJob?.cancel()
                     if (shouldDismiss) dismiss()
                     selectSourceDialog = null
                 }
@@ -1205,20 +1675,44 @@ class GeneratorPlayer : FullScreenPlayer() {
                     ArrayAdapter<Spanned>(ctx, R.layout.sort_bottom_single_choice)
                 subsArrayAdapter.add(ctx.getString(R.string.no_subtitles).html())
 
+                // Every human track says so beside its name, and the machine Arabic is offered as
+                // its own entry labelled ai, so the two kinds are told apart by the label and he
+                // picks between them in the same list.
+                val humanLabel = ctx.getString(R.string.subs_kind_human)
+                val machineLabel = ctx.getString(R.string.subs_kind_ai)
+                fun groupLabel(originalName: String?) = "$originalName · $humanLabel"
+
                 val subtitlesGrouped =
                     currentSubtitles.groupBy { it.originalName }.map { (key, value) ->
-                        key to value.sortedBy { it.nameSuffix.toIntOrNull() ?: 0 }
-                    }.toMap()
+                        groupLabel(key) to value.sortedBy { it.nameSuffix.toIntOrNull() ?: 0 }
+                    }.toMap().toMutableMap()
+                // The machine entry carries no source track: it is the translation of whatever
+                // human track is selected, so it borrows that track's rows for its one option.
+                val machineGroup = machineLabel
+                val pairOn = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                    com.lagradost.cloudstream3.utils.FeatureFlags.SUBTITLE_PAIR
+                )
+                if (pairOn && currentSubtitles.any { it.isTranslatable() }) {
+                    subtitlesGrouped[machineGroup] = currentSubtitles.take(1)
+                }
                 val subtitlesGroupedList = subtitlesGrouped.entries.toList()
 
                 val subtitles = subtitlesGrouped.map { it.key.html() }
 
                 val subtitleGroupIndexStart =
-                    subtitlesGrouped.keys.indexOf(currentSelectedSubtitles?.originalName) + 1
-                var subtitleGroupIndex = subtitleGroupIndexStart
+                    subtitlesGrouped.keys.indexOf(groupLabel(currentSelectedSubtitles?.originalName)) + 1
+                // With ai drawing, the row that is on is the machine one, not the human track
+                // it borrows its rows from.
+                val onNowGroupIndex =
+                    if (machineTranslationEnabled() && subtitlesGrouped.containsKey(machineGroup)) {
+                        subtitlesGroupedList.indexOfFirst { it.key == machineGroup } + 1
+                    } else {
+                        subtitleGroupIndexStart
+                    }
+                var subtitleGroupIndex = onNowGroupIndex
 
                 val subtitleOptionIndexStart =
-                    subtitlesGrouped[currentSelectedSubtitles?.originalName]?.indexOfFirst { it.nameSuffix == currentSelectedSubtitles?.nameSuffix }
+                    subtitlesGrouped[groupLabel(currentSelectedSubtitles?.originalName)]?.indexOfFirst { it.nameSuffix == currentSelectedSubtitles?.nameSuffix }
                         ?: 0
                 var subtitleOptionIndex = subtitleOptionIndexStart
 
@@ -1239,6 +1733,14 @@ class GeneratorPlayer : FullScreenPlayer() {
                 fun updateSubtitleOptionList() {
                     subsOptionsArrayAdapter.clear()
 
+                    val selectedGroupKey = subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.key
+                    if (selectedGroupKey == machineLabel) {
+                        subsOptionsArrayAdapter.add(machineLabel.toSpanned())
+                        subtitleOptionList.isGone = false
+                        subtitleOptionList.setSelection(0)
+                        subtitleOptionList.setItemChecked(0, true)
+                        return
+                    }
                     val subtitleOptions =
                         subtitlesGroupedList
                             .getOrNull(subtitleGroupIndex - 1)?.value?.map { subtitle ->
@@ -1281,7 +1783,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                         if (subtitleGroupIndex != which) {
                             subtitleGroupIndex = which
                             subtitleOptionIndex =
-                                if (subtitleGroupIndex == subtitleGroupIndexStart) {
+                                if (subtitleGroupIndex == onNowGroupIndex) {
                                     subtitleOptionIndexStart
                                 } else {
                                     0
@@ -1391,10 +1893,31 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 binding.applyBtt.setOnClickListener {
                     var init = sourceIndex != startSource
-                    if (subtitleGroupIndex != subtitleGroupIndexStart || subtitleOptionIndex != subtitleOptionIndexStart) {
+                    val pickedKey = subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.key
+                    // Picking the human entry is also how the pair is turned off, so it counts as
+                    // a change even when it is the row that was already selected.
+                    val pickDiffers = subtitleGroupIndex != onNowGroupIndex ||
+                            subtitleOptionIndex != subtitleOptionIndexStart
+                    val turningOff = pairOn() && machineTranslationEnabled() &&
+                            pickedKey != machineLabel
+                    if (pickDiffers || turningOff) {
                         init = init or if (subtitleGroupIndex <= 0) {
+                            setMachineTranslationEnabled(false)
+                            updateMachineTranslation()
                             noSubtitles()
+                        } else if (pickedKey == machineLabel) {
+                            // The ai entry: the human track stays selected underneath and the
+                            // translation draws over it, so turning it off brings the original back.
+                            setMachineTranslationEnabled(true)
+                            // The entry borrows the human track's rows; make sure a track worth
+                            // translating is selected, the way the footer already does.
+                            selectTranslatableSubtitle()
+                            updateMachineTranslation()
+                            // Nothing about the stream changed, so it must not reload.
+                            false
                         } else {
+                            setMachineTranslationEnabled(false)
+                            updateMachineTranslation()
                             subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.getOrNull(
                                 subtitleOptionIndex
                             )?.let {
@@ -1414,6 +1937,25 @@ class GeneratorPlayer : FullScreenPlayer() {
         } catch (e: Exception) {
             logError(e)
         }
+    }
+
+    /**
+     * The subtitle button turns subtitles on when they are off, taking the first subtitle the
+     * player knows about; when one is already on it opens the sync dialog as before. With nothing
+     * to turn on it says so instead of doing nothing.
+     */
+    override fun onSubtitleButtonPressed() {
+        if (player.getCurrentPreferredSubtitle() == null) {
+            val first = sortSubs(viewModel.state.subtitles).firstOrNull()
+            if (first != null) {
+                setSubtitles(first, true)
+                showToast(R.string.subtitle_turned_on)
+            } else {
+                showToast(R.string.no_subtitles)
+            }
+            return
+        }
+        super.onSubtitleButtonPressed()
     }
 
     override fun showTracksDialogue() {
@@ -1617,6 +2159,31 @@ class GeneratorPlayer : FullScreenPlayer() {
         activity?.popCurrentPage()
     }
 
+    /** The extension and series this episode belongs to, for the server memory key. */
+    private fun episodeIdentity(): Pair<String?, String?> {
+        val response = viewModel.state.generatorState?.response
+        return response?.apiName to response?.url
+    }
+
+    private fun serverNameOf(link: VideoLink?): String =
+        (link?.first?.name ?: link?.second?.name ?: "").trim()
+
+    /**
+     * Item 30: the server this episode was played on last time, if it is still offered. A server
+     * that has since gone or been hidden is not resurrected - the normal first row wins again.
+     */
+    private fun rememberedLinkForThisEpisode(
+        links: List<DisplayLink>
+    ): VideoLink? {
+        val (apiName, seriesUrl) = episodeIdentity()
+        val meta = getMetaData()
+        val remembered = ServerMemory.serverFor(apiName, seriesUrl, meta.season, meta.episode)
+            ?: return null
+        return links.firstOrNull {
+            it.shouldUseLink && serverNameOf(it.link) == remembered
+        }?.link
+    }
+
     private fun startPlayer() {
         // We don't want double load when you skip loading
         if (isPlayerActive.get()) {
@@ -1634,7 +2201,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         if (!isPlayerActive.compareAndSet(false, true)) {
             return
         }
-        loadLink(firstAvailableLink, false)
+        // The server he used for this episode last time, before the highest quality one.
+        loadLink(rememberedLinkForThisEpisode(links) ?: firstAvailableLink, false)
         showPlayerMetadata()
     }
 
@@ -1688,6 +2256,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun nextEpisode() {
         if (viewModel.hasNextEpisode() == true) {
             isNextEpisode = true
+            // The episode is changing right here, so the blackout rectangle goes now.
+            hideBlackout()
             releasePlayer()
             viewModel.loadLinksNext()
         }
@@ -1696,6 +2266,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun prevEpisode() {
         if (viewModel.hasPrevEpisode() == true) {
             isNextEpisode = true
+            hideBlackout()
             releasePlayer()
             viewModel.loadLinksPrev()
         }
@@ -1724,21 +2295,135 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun onDestroy() {
+        val appContext = context?.applicationContext
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
+        (player as? CS3IPlayer)?.machineSubtitles = null
+        machineTranslator.shutdown()
         super.onDestroy()
+        // Only now is the player done with the file, so a finished download can be deleted.
+        deleteFinishedDownload(appContext)
+    }
+
+    override fun playbackReachedWatchedPoint(position: Long, duration: Long) {
+        // A social folder video is played from a file with no streaming link behind it, so a null
+        // selected link is not a reason to skip it: the meta below is what says whether this is
+        // something that can be marked at all.
+        if (watchedHandled || !::viewModel.isInitialized) return
+        val meta = currentMeta
+        val id = when (meta) {
+            is ResultEpisode -> {
+                if (meta.tvType.isLiveStream()) return
+                meta.id
+            }
+            is ExtractorUri -> {
+                if (meta.tvType?.isLiveStream() == true) return
+                // A video of the social folder is a video of its own: it has an id but no series
+                // parent, and it is still watched when it is watched. The parent is what the alert
+                // and the poster count below need, not what the mark needs, so only a missing id
+                // stops this here.
+                meta.id ?: return
+            }
+            else -> return
+        }
+        // An NSFW episode keeps its position and its resume state out of the app's history, the
+        // same way the position callback above leaves it alone, but finishing it is still
+        // finishing it: the tick and the finished download's deletion happen, as they do when he
+        // marks one watched by hand. The two paths now agree.
+        val nsfw = when (meta) {
+            is ResultEpisode -> meta.tvType == TvType.NSFW
+            is ExtractorUri -> meta.tvType == TvType.NSFW
+            else -> false
+        }
+        watchedHandled = true
+        val wasWatched = DataStoreHelper.getVideoWatchState(id) == VideoWatchState.Watched
+        if (!wasWatched) {
+            // Playback owns cleanup: the download may still be open in Media3.
+            DataStoreHelper.setVideoWatchState(id, VideoWatchState.Watched, deleteSocialFile = false)
+        }
+        if (!nsfw) DataStoreHelper.setViewPosAndResume(id, position, duration, meta, nextMeta, true)
+        // Kept for the deletion in deleteFinishedDownload: a social file must go through the social
+        // downloader, which is the only thing that owns it.
+        if (meta is ExtractorUri) watchedSocialIds += id
+
+        // Item 35: an episode he has watched takes its own alert off the page, and nothing else.
+        // Downloaded playback arrives as an ExtractorUri, which carries the same two numbers, so
+        // both kinds of playback clear the alert.
+        val watchedParentId = (meta as? ResultEpisode)?.parentId
+            ?: (meta as? ExtractorUri)?.parentId
+        val watchedEpisode = (meta as? ResultEpisode)?.episode
+            ?: (meta as? ExtractorUri)?.episode
+        watchedParentId?.let { parentId ->
+            com.lagradost.cloudstream3.utils.NewEpisodeAlerts.removeForParent(
+                parentId,
+                watchedEpisode
+            )
+            // And the poster's count moves now, not the next time he opens the series page: the
+            // downloads page and continue-watching both land here with the parentId in hand.
+            if (!wasWatched) {
+                runCatching {
+                    com.lagradost.cloudstream3.utils.SeriesStats.markWatched(parentId)
+                }
+            }
+        }
+
+        val ctx = context?.applicationContext ?: return
+        val offline = currentSelectedLink?.second
+        val uri = if (offline != null) {
+            offline.uri.takeIf { offline.id == id && it != Uri.EMPTY }
+        } else {
+            // A streamed episode can also have a completed local copy under the same episode ID.
+            VideoDownloadManager.getDownloadFileInfo(ctx, id)?.path
+        }
+        if (uri != null) watchedDownload = id to uri
+    }
+
+    /** Delete only the download paired with the episode that crossed, after Media3 releases it. */
+    private fun deleteFinishedDownload(appContext: Context?) {
+        val ctx = appContext?.applicationContext ?: return
+        val prefs = PreferenceManager.getDefaultSharedPreferences(ctx)
+        if (!prefs.getBoolean(ctx.getString(R.string.auto_delete_watched_download_key), true)) return
+        // A watched video of the social folder is deleted by the social downloader, which checks that
+        // the id really is one of its own files before touching anything: the download manager below
+        // never owned these files, so a watched one used to stay on disk.
+        watchedSocialIds.toList().forEach { socialId ->
+            watchedSocialIds -= socialId
+            runCatching {
+                com.lagradost.cloudstream3.utils.social.SocialDownloader.deleteWatched(ctx, socialId)
+            }
+        }
+        val (id, uri) = watchedDownload ?: return
+        watchedDownload = null
+        VideoDownloadManager.deleteFilesAndUpdateSettings(
+            ctx, setOf(id), MainScope(), expectedFinishedFile = uri
+        ) { deleted ->
+            if (deleted.isNotEmpty()) showToast(R.string.watched_download_deleted)
+        }
     }
 
     var maxEpisodeSet: Int? = null
     var hasRequestedStamps: Boolean = false
     override fun playerPositionChanged(position: Long, duration: Long) {
         // Don't save livestream data
-        if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
+        if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) {
+            // A live window has no watched point, so it has no marker either, and nothing to drag.
+            playerBinding?.watchPointMarker?.isGone = true
+            playerBinding?.watchPointHandle?.isGone = true
+            return
+        }
 
         // Don't save NSFW data
         if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
 
         if (duration <= 0L) return // idk how you achieved this, but div by zero crash
+
+        // The bar only means something once there is a duration, so this is the first honest
+        // moment to put the watched-point marker on it.
+        val showsWatchPoint =
+            com.lagradost.cloudstream3.utils.FeatureFlags.isOn(com.lagradost.cloudstream3.utils.FeatureFlags.WATCH_POINT)
+        playerBinding?.watchPointMarker?.isVisible = showsWatchPoint
+        // The mark's finger follows the mark: both are there, or neither is.
+        playerBinding?.watchPointHandle?.isVisible = showsWatchPoint
         if (!hasRequestedStamps) {
             hasRequestedStamps = true
             val fetchStamps = context?.let { ctx ->
@@ -1753,13 +2438,15 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val percentage = position * 100L / duration
-
         DataStoreHelper.setViewPosAndResume(
             viewModel.state.generatorState?.id,
             position,
             duration,
             currentMeta,
-            nextMeta
+            nextMeta,
+            // Only a crossing in this session confirms it. Passing the stored watched state here
+            // made a replayed episode push Continue Watching on from its first second.
+            playbackConfirmedWatched = watchedHandled,
         )
 
         var isOpVisible = false
@@ -1784,12 +2471,16 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
         }
 
-        playerBinding?.playerSkipOp?.isVisible = isOpVisible
+        // Through the strip, not around it: he may have taken this button out of the row, and the
+        // update loop running every second must not put it back.
+        PlayerButtonStrip.apply(playerBinding?.playerSkipOp, isOpVisible)
 
         when {
             isLayout(PHONE) ->
-                playerBinding?.playerSkipEpisode?.isVisible =
+                PlayerButtonStrip.apply(
+                    playerBinding?.playerSkipEpisode,
                     !isOpVisible && viewModel.hasNextEpisode() == true
+                )
 
             else -> {
                 val hasNextEpisode = viewModel.hasNextEpisode() == true
@@ -1808,17 +2499,40 @@ class GeneratorPlayer : FullScreenPlayer() {
         subtitles: Set<SubtitleData>, settings: Boolean, downloads: Boolean
     ): SubtitleData? {
         val langCode = preferredAutoSelectSubtitles ?: return null
+        // Every auto-select path comes through here, so the guard against an English track while
+        // a human Arabic one exists belongs here rather than on each caller.
         if (downloads) {
             sortSubs(subtitles).firstOrNull {
                 it.origin == SubtitleOrigin.DOWNLOADED_FILE && it.matchesLanguageCode(
                     langCode
-                )
+                ) && !isEnglishWhileArabicExists(it, subtitles)
             }?.let { return it }
         }
 
         if (!settings) return null
 
-        return sortSubs(subtitles).firstOrNull { it.matchesLanguageCode(langCode) }
+        return sortSubs(subtitles).firstOrNull {
+            it.matchesLanguageCode(langCode) && !isEnglishWhileArabicExists(it, subtitles)
+        }
+    }
+
+    /**
+     * An English track is never restored as the default while a human Arabic one is on offer.
+     *
+     * His sources ship an English track labelled ai beside the human Arabic one, and the player
+     * restores the last subtitle used whenever its language matches, so the English one became
+     * the thing he saw. English is only chosen when there is no Arabic track to choose.
+     */
+    private fun isEnglishWhileArabicExists(
+        candidate: SubtitleData,
+        available: Set<SubtitleData> = viewModel.state.subtitles
+    ): Boolean {
+        val tag = candidate.getIETF_tag()?.lowercase()
+        // An untagged track is read as English everywhere else, so it is English here too.
+        if (tag != null && !tag.startsWith("en")) return false
+        return available.any {
+            it.getIETF_tag()?.lowercase()?.startsWith("ar") == true
+        }
     }
 
     private fun autoSelectFromSettings(): Boolean {
@@ -1828,7 +2542,9 @@ class GeneratorPlayer : FullScreenPlayer() {
         Log.i(TAG, "autoSelectFromSettings = $current")
         context?.let { ctx ->
             // Only use the player preferred subtitle if it matches the available language
-            if (current != null && (langCode == null || current.matchesLanguageCode(langCode))) {
+            if (current != null && (langCode == null || current.matchesLanguageCode(langCode)) &&
+                !isEnglishWhileArabicExists(current)
+            ) {
                 if (setSubtitles(current, false)) {
                     player.saveData()
                     player.reloadPlayer(ctx)
@@ -2044,9 +2760,49 @@ class GeneratorPlayer : FullScreenPlayer() {
             audioCodec
         ).filter { !it.isNullOrBlank() }.joinToString(" • ")
 
+        val size = currentVideoSize?.let { formatFileSize(ctx, it) }
+        val info = listOfNotNull(
+            stats.takeIf { showMediaInfo && it.isNotBlank() },
+            size
+        ).joinToString(" • ")
+
         playerBinding?.playerVideoInfo?.apply {
-            text = stats
-            isVisible = showMediaInfo && stats.isNotBlank()
+            text = info
+            isVisible = info.isNotBlank()
+        }
+    }
+
+    /**
+     * Asks the current direct-video link for its size, once per link and off the main thread.
+     * Nothing waits for it: the info line simply gains the size if an answer arrives.
+     * HLS and DASH links cannot report a size, so they never get one.
+     */
+    private fun requestVideoSize(link: ExtractorLink?) {
+        if (link == null || link.type != ExtractorLinkType.VIDEO) {
+            currentVideoSize = null
+            currentVideoSizeUrl = null
+            updatePlayerInfo()
+            return
+        }
+        if (currentVideoSizeUrl == link.url) return
+        currentVideoSizeUrl = link.url
+        currentVideoSize = null
+        updatePlayerInfo()
+        viewModel.viewModelScope.launch {
+            val size = withContext(Dispatchers.IO) {
+                try {
+                    link.getVideoSize()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logError(e)
+                    null
+                }
+            }
+            // Another link took over while this one was in flight.
+            if (currentVideoSizeUrl != link.url) return@launch
+            currentVideoSize = size
+            if (size != null) updatePlayerInfo()
         }
     }
 
@@ -2156,6 +2912,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                     { episodeClick ->
                         if (episodeClick.action == ACTION_CLICK_DEFAULT) {
                             isNextEpisode = false
+                            // Picking an episode from the list changes it just as much as the
+                            // next/prev buttons do, so the blackout rectangle goes here too.
+                            hideBlackout()
                             releasePlayer()
                             playerEpisodeOverlay.isGone = true
                             episodeClick.position?.let { viewModel.loadThisEpisode(it) }
@@ -2222,6 +2981,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     @MainThread
     fun releasePlayer() {
         player.release()
+        deleteFinishedDownload(context?.applicationContext)
         currentSelectedSubtitles = null
         currentSelectedLink = null
         isPlayerActive.set(false)
@@ -2234,6 +2994,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     fun exitPlayer() {
         playerHostView?.exitFullscreen()
         player.release()
+        // He left the player himself, so there is nothing to bring him back to.
+        PlaybackResume.forget()
+        deleteFinishedDownload(context?.applicationContext)
         activity?.popCurrentPage()
     }
 
@@ -2254,6 +3017,9 @@ class GeneratorPlayer : FullScreenPlayer() {
         unwrapBundle(arguments)
 
         super.onBindingCreated(binding, savedInstanceState)
+
+        // The cue output and the subtitle decoder both feed from this one translator.
+        (player as? CS3IPlayer)?.machineSubtitles = machineTranslator
 
         // Avoid showing no links found
         if (generator == null || index == null) {
@@ -2335,6 +3101,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         observe(viewModel.currentSubtitles) { (subtitles, instance) ->
             if (instance != viewModel.state.instance) return@observe // Outdated observe
             player.setActiveSubtitles(subtitles)
+            updateMachineTranslation()
 
             // If the file is downloaded then do not select auto select the subtitles
             // Downloaded subtitles cannot be selected immediately after loading since

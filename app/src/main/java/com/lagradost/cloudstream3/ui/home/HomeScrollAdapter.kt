@@ -58,6 +58,15 @@ class HomeScrollAdapter(
 
         when (binding) {
             is HomeScrollViewBinding -> {
+                // A tap on the hero does what its معلومات button does: open the series page. It
+                // used to do nothing at all - the artwork, the title and the tags were a dead
+                // area the size of half the screen - because only the television branch ever set
+                // a listener, and no child of this page is clickable to pass a tap on.
+                val openSeries = View.OnClickListener { view ->
+                    callback.invoke(view, position, item)
+                }
+                binding.root.setOnClickListener(openSeries)
+                binding.homeScrollPreview.setOnClickListener(openSeries)
                 binding.homeScrollPreview.loadImage(posterUrl, item.posterHeaders)
                 binding.homeScrollPreviewTags.apply {
                     text = item.tags?.joinToString(" • ") ?: ""

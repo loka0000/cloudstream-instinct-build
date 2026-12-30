@@ -46,6 +46,9 @@
             android:layout_width="wrap_content"
             style="@style/EpisodeTextButton"
             android:layout_gravity="center"/>
+        <!-- The room for the quality note is taken from this title at bind time, and only
+             while the note is on screen: a fixed reservation truncated every title and left
+             an empty strip when the note was hidden. -->
         <TextView
             android:id="@+id/imageText"
             android:layout_width="match_parent"
@@ -82,7 +85,76 @@
             android:layout_width="30dp"
             android:layout_height="30dp">
     </ImageView>-->
-    <TextView android:id="@+id/text_quality" style="@style/TypeButton" />
+    <!-- N6: the badges only existed in the search grids, so a home poster never showed them.
+         The numbers keep the top-left corner; the quality label has its own corner below. -->
+    <LinearLayout
+        android:id="@+id/badge_row"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="2dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/badge_unwatched"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/bg_poster_badge_episodes"
+            android:gravity="center"
+            android:paddingStart="5dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="5dp"
+            android:paddingBottom="3dp"
+            android:textColor="@color/poster_badge_text"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:text="12" />
+
+        <TextView
+            android:id="@+id/badge_downloaded"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/bg_poster_badge_downloaded"
+            android:gravity="center"
+            android:paddingStart="5dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="5dp"
+            android:paddingBottom="3dp"
+            android:textColor="@color/poster_badge_text"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:text="3" />
+    </LinearLayout>
+
+    <!-- The quality is a note on the poster, not a label over it: small, thin and
+         understated, bottom-end where it is clear of the numbers in the top-left
+         corner and of the title area at the bottom-left. The shadow is what keeps
+         it readable on a light poster without a pill behind it. -->
+    <TextView
+        android:id="@+id/text_quality"
+            android:maxLines="1"
+        style="@style/TypeButton"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="5dp"
+        android:layout_marginBottom="5dp"
+        android:background="@android:color/transparent"
+        android:minWidth="0dp"
+        android:paddingLeft="2dp"
+        android:paddingRight="2dp"
+        android:paddingTop="0dp"
+        android:paddingBottom="0dp"
+        android:textColor="#EEFFFFFF"
+        android:textSize="9sp"
+        android:textStyle="normal"
+        android:alpha="0.8"
+        android:shadowColor="#CC000000"
+        android:shadowRadius="3"
+        android:shadowDx="0"
+        android:shadowDy="1" />
 
     <LinearLayout
         android:layout_width="wrap_content"

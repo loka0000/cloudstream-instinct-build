@@ -60,14 +60,22 @@
                 android:id="@+id/settings_general"
 
                 style="@style/SettingsItem"
-                android:nextFocusDown="@id/settings_player"
+                android:nextFocusDown="@id/settings_features"
                 android:text="@string/category_general" />
+
+            <TextView
+                android:id="@+id/settings_features"
+                style="@style/SettingsItem"
+
+                android:nextFocusUp="@id/settings_general"
+                android:nextFocusDown="@id/settings_player"
+                android:text="@string/features_title" />
 
             <TextView
                 android:id="@+id/settings_player"
                 style="@style/SettingsItem"
 
-                android:nextFocusUp="@id/settings_general"
+                android:nextFocusUp="@id/settings_features"
                 android:nextFocusDown="@id/settings_providers"
                 android:text="@string/category_player" />
 

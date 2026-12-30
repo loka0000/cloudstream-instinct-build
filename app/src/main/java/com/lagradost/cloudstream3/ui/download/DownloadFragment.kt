@@ -88,6 +88,12 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         binding.downloadAppbar.setAppBarNoScrollFlagsOnTV()
         binding.downloadDeleteAppbar.setAppBarNoScrollFlagsOnTV()
 
+        // A popup download registers its file without going through the download service, so the
+        // page rebuilds when one lands instead of waiting for him to leave and come back.
+        observe(com.lagradost.cloudstream3.utils.social.SocialDownloader.registered) {
+            context?.let { ctx -> downloadViewModel.updateHeaderList(ctx) }
+        }
+
         observe(downloadViewModel.headerCards) { cards ->
             when (cards) {
                 is Resource.Success -> {
@@ -274,6 +280,32 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
             }
 
             DOWNLOAD_ACTION_LOAD_RESULT -> {
+                if (com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(click.data.apiName)) {
+                    // D6: "social" is not a provider, so this used to open a page that could only
+                    // fail. The entry's own file plays instead, exactly as the row does.
+                    val ctx = context
+                    val record = if (ctx == null) null
+                    else com.lagradost.cloudstream3.utils.social.SocialDownloader
+                        .recordForHeader(ctx, click.data.id)
+                    if (ctx != null && record != null) {
+                        val play = Intent(
+                            ctx,
+                            com.lagradost.cloudstream3.ui.player.DownloadedPlayerActivity::class.java
+                        )
+                        play.data = record.path
+                        play.putExtra(
+                            com.lagradost.cloudstream3.ui.player.OfflinePlaybackHelper.EPISODE_ID_EXTRA,
+                            record.childId
+                        )
+                        play.putExtra(
+                            com.lagradost.cloudstream3.ui.player.OfflinePlaybackHelper.EPISODE_PARENT_ID_EXTRA,
+                            record.headerId
+                        )
+                        play.addFlags(FLAG_GRANT_READ_URI_PERMISSION)
+                        ctx.startActivity(play)
+                    }
+                    return
+                }
                 activity?.loadResult(click.data.url, click.data.apiName, click.data.name)
             }
         }

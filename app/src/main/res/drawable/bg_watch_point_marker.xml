@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Marker for the watched point on the seek bar. The theme colour fills it and a white
+     edge keeps it readable on a dark theme as well as a light one. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="?attr/colorPrimary" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/white" />
+    <corners android:radius="2dp" />
+</shape>

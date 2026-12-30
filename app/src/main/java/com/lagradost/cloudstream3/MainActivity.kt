@@ -125,12 +125,17 @@ import com.lagradost.cloudstream3.ui.settings.Globals.updateTv
 import com.lagradost.cloudstream3.ui.settings.SettingsGeneral
 import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
 import com.lagradost.cloudstream3.ui.setup.SetupFragmentExtensions
+import com.lagradost.cloudstream3.utils.UIHelper.navigate
+import com.lagradost.cloudstream3.utils.social.SocialDownloader
 import com.lagradost.cloudstream3.utils.ApkInstaller
+import com.lagradost.cloudstream3.utils.FeatureFlags
+import com.lagradost.cloudstream3.utils.bidiIsolate
 import com.lagradost.cloudstream3.utils.AppContextUtils.getApiDubstatusSettings
 import com.lagradost.cloudstream3.utils.AppContextUtils.html
 import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
 import com.lagradost.cloudstream3.utils.AppContextUtils.isLtr
 import com.lagradost.cloudstream3.utils.AppContextUtils.isNetworkAvailable
+import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import com.lagradost.cloudstream3.utils.AppContextUtils.isRtl
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadRepository
@@ -162,6 +167,7 @@ import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SnackbarHelper.showSnackbar
 import com.lagradost.cloudstream3.utils.TvChannelUtils
 import com.lagradost.cloudstream3.utils.UIHelper.changeStatusBarState
+import com.lagradost.cloudstream3.utils.UIHelper.colorFromAttribute
 import com.lagradost.cloudstream3.utils.UIHelper.checkWrite
 import com.lagradost.cloudstream3.utils.UIHelper.dismissSafe
 import com.lagradost.cloudstream3.utils.UIHelper.enableEdgeToEdgeCompat
@@ -183,7 +189,9 @@ import com.lagradost.cloudstream4.compose.CloudStreamThemeAppSettings
 import com.lagradost.cloudstream4.theme.CloudStreamTheme
 import com.lagradost.safefile.SafeFile
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -197,11 +205,61 @@ import kotlin.reflect.full.createInstance
 import kotlin.system.exitProcess
 
 class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCallback {
+
+    /**
+     * The display-size slider is applied here, in the configuration the activity is created with,
+     * so the whole app - this screen, its dialogs and the player's controls - is built at the
+     * density he picked rather than at the device's.
+     */
+    override fun attachBaseContext(newBase: android.content.Context) {
+        // Before super and before anything reads the activity's resources:
+        // applyOverrideConfiguration is only accepted until then. The framework re-applies it on
+        // every configuration change, so a rotation keeps the scale without a rebuild.
+        com.lagradost.cloudstream3.utils.DensityScale.applyOverride(this, newBase)
+        super.attachBaseContext(newBase)
+    }
+
     companion object {
         var activityResultLauncher: ActivityResultLauncher<Intent>? = null
 
         const val TAG = "MAINACT"
         const val ANIMATED_OUTLINE: Boolean = false
+
+        /**
+         * The last few shared links this app raised a popup for, one per line, so a task that comes
+         * back from recents does not raise a popup for a link he has already dealt with.
+         */
+        private const val LAST_SHARE_KEY = "last_consumed_share"
+
+        /** The link this activity instance already handled, kept in the saved state. */
+        private const val HANDLED_SHARE_KEY = "handled_share_link"
+
+        /**
+         * The link the task was started with, kept outside the capped list.
+         *
+         * A recents restore re-delivers the base intent, which is the first share of the session.
+         * With only the five-entry list, six later shares pushed that first token out and the old
+         * popup came back on a restore.
+         */
+        private const val BASE_SHARE_KEY = "base_share_link"
+
+        /**
+         * The last share delivery that was handled, by the nonce ShareReceiverActivity stamped on
+         * it. A re-delivered intent carries the same nonce and is ignored; a share he sends now
+         * always arrives with a new one, even when the link is the same one he sent before.
+         */
+        private const val SHARE_NONCE_KEY = "last_share_nonce"
+
+        /**
+         * The nonce of the share that became the task's base intent.
+         *
+         * A single stored nonce could not recognise a re-delivered base intent once a later share
+         * had overwritten it: share n1 cold-launches the app, a second share stores n2, the process
+         * dies, and reopening from recents re-delivers n1 - which then looked new and raised a popup
+         * for the old link. The base nonce is kept on its own, like the base token, so it is never
+         * pushed out.
+         */
+        private const val BASE_SHARE_NONCE_KEY = "base_share_nonce"
         var lastError: String? = null
 
         /** Update lastError variable based on error file, to check if app crashed.
@@ -446,6 +504,20 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     var lastPopup: SearchResponse? = null
     var lastPopupJob: Job? = null
     fun loadPopup(result: SearchResponse, load: Boolean = true) {
+        // Item 1 of the second review: the social folder is not a series. This path is what a
+        // long-press on a home row takes, and loadSmall fell back to noneApi, so the folder opened
+        // a series popup of its own name whose bookmark and download buttons would have stored
+        // social://folder as a real series. It opens the folder screen instead, the same way its
+        // tap does (SearchHelper.handleSearchClickCallback).
+        if (com.lagradost.cloudstream3.utils.social.SocialFolderItem.isFolder(result.url) &&
+            FeatureFlags.isOn(FeatureFlags.SOCIAL_DOWNLOAD)
+        ) {
+            navigate(
+                R.id.action_navigation_global_to_navigation_social_download,
+                android.os.Bundle()
+            )
+            return
+        }
         lastPopup = result
         val syncName = syncViewModel.syncName(result.apiName)
 
@@ -712,16 +784,36 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         builder.show().setDefaultFocus()
     }
 
+    /** True while the player is the screen on top: the box belongs to the app, not to the film. */
+    private var playerOnTop = false
+
+    /** The deferred launch pass, cancelled and re-armed by each plugin-load event. */
+    private var cloudflarePassJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Set once his cloned custom sites are in the provider list.
+     *
+     * The pass checks every provider, his own included, and it is launched before the clone block
+     * runs; without this a pass could start on the list that does not have them yet.
+     */
+    @Volatile
+    private var cloudflareClonesReady = false
+
+    /** Whether the app's own built-in providers have been added to [allProviders] this process. */
+    private var builtInsRegistered = false
+
     override fun onDestroy() {
-        filesToDelete.forEach { path ->
-            val result = File(path).deleteRecursively()
-            if (result) {
-                Log.d(TAG, "Deleted temporary file: $path")
-            } else {
-                Log.d(TAG, "Failed to delete temporary file: $path")
+        if (!isChangingConfigurations) {
+            filesToDelete.forEach { path ->
+                val result = File(path).deleteRecursively()
+                if (result) {
+                    Log.d(TAG, "Deleted temporary file: $path")
+                } else {
+                    Log.d(TAG, "Failed to delete temporary file: $path")
+                }
             }
+            filesToDelete = setOf()
         }
-        filesToDelete = setOf()
         val broadcastIntent = Intent()
         broadcastIntent.action = "restart_service"
         broadcastIntent.setClass(this, VideoDownloadRestartReceiver::class.java)
@@ -731,13 +823,143 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: android.os.Bundle) {
+        super.onSaveInstanceState(outState)
+        // Kept across a recreation so the same share is not handled twice, while a genuine new
+        // share - which arrives through onNewIntent and clears this - still is.
+        outState.putString(HANDLED_SHARE_KEY, handledShareUrl)
+    }
+
     override fun onNewIntent(intent: Intent) {
+        // Set before it is handled: handleAppIntent consumes a share by nulling the action, and
+        // nulling it on an intent the activity does not hold did nothing - a later process restore
+        // re-delivered the stored ACTION_SEND and raised the popup again for the old link.
+        setIntent(intent)
+        // A new delivery, not a recreation: the same link shared again must open the popup again,
+        // which is how he grabs another quality.
+        handledShareUrl = null
         handleAppIntent(intent)
         super.onNewIntent(intent)
     }
 
-    private fun handleAppIntent(intent: Intent?) {
+    /** The link this activity already raised a popup for; see onSaveInstanceState. */
+    private var handledShareUrl: String? = null
+
+    private fun handleAppIntent(intent: Intent?, restored: Boolean = false) {
         if (intent == null) return
+        // Item 19: a YouTube, TikTok or Instagram link shared to the app opens the downloader.
+        if (intent.action == Intent.ACTION_SEND) {
+            // The link, not the whole share: TikTok and Instagram send a sentence with the link
+            // inside it, and a bare startsWith test rejected every one of those.
+            // The clip first, then the extra: a share can carry its text in either, and reading
+            // only EXTRA_TEXT called a clip-only share linkless. DownloadedPlayerActivity reads
+            // them the same way, so the two receivers agree.
+            val clip = intent.clipData
+            val clipText = if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0)?.text?.toString()
+            } else {
+                null
+            }
+            val extraText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val shared = com.lagradost.cloudstream3.utils.social.SocialDownloader.firstUrl(clipText)
+                ?: com.lagradost.cloudstream3.utils.social.SocialDownloader.firstUrl(extraText)
+            if (shared == null) {
+                // A text share with no link in it used to bring the app to the front and do
+                // nothing at all. It says why now.
+                android.widget.Toast.makeText(
+                    this,
+                    R.string.social_share_no_link,
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                intent.action = null
+                return
+            }
+            // The trampoline's marker decides whether this is a delivery or a re-delivery. The
+            // content guards below cannot: a share of a link he already sent carries the same
+            // action, the same link and the same saved state as the intent the system hands back.
+            val nonce = intent.getStringExtra(
+                com.lagradost.cloudstream3.ui.social.ShareReceiverActivity.EXTRA_SHARE_NONCE
+            )
+            val consumedNonces = (getKey<String>(SHARE_NONCE_KEY) ?: "")
+                .split('\n')
+                .filter { it.isNotEmpty() }
+            val baseNonce = getKey<String>(BASE_SHARE_NONCE_KEY)
+            val freshDelivery = nonce != null &&
+                nonce != baseNonce &&
+                nonce !in consumedNonces
+            if (nonce != null && !freshDelivery) {
+                intent.action = null
+                return
+            }
+            // Item 16: the switch gates this way in too, not only the library button. With it
+            // off the link falls through to the normal handling.
+            if (
+                com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                    com.lagradost.cloudstream3.utils.FeatureFlags.SOCIAL_DOWNLOAD
+                ) &&
+                SocialDownloader.isSupported(shared)
+            ) {
+                // Two guards, each with its own job. This one covers a recreation in the same
+                // activity instance - a language or font-size change, which configChanges does not
+                // cover - where the saved link says this share was already dealt with. The token
+                // list below covers a task coming back from recents, where the base intent is
+                // re-delivered by the system. Neither can swallow a share he sends now: a new
+                // delivery clears the saved link and does not count as restored.
+                if (!freshDelivery && shared == handledShareUrl) {
+                    intent.action = null
+                    return
+                }
+                val token = "share:$shared"
+                val consumed = (getKey<String>(LAST_SHARE_KEY) ?: "")
+                    .split('\n')
+                    .filter { it.isNotEmpty() }
+                // The base link is checked on its own, outside the cap: it is the one a restore of
+                // the task re-delivers, and later shares must not be able to push it out.
+                val base = getKey<String>(BASE_SHARE_KEY)
+                if (!freshDelivery && restored && (token == base || token in consumed)) {
+                    intent.action = null
+                    return
+                }
+                // His item: sharing a link raises a popup over whatever he was doing, not a whole
+                // screen. The popup resolves with the same downloader the screen uses and lands the
+                // file in the same folder.
+                val shown = com.lagradost.cloudstream3.ui.social.ShareDownloadPopup.show(this, shared)
+                // Only a share the popup really opened counts as dealt with. A share that arrived
+                // while a download was running is refused with a message, and marking it consumed
+                // meant the link could never be opened again once that download finished.
+                // The delivery is spent either way. A share refused because a download was running
+                // was not stamped, so after a kill a reopen from recents re-delivered it, called it
+                // fresh and raised a popup for the link he had already been told was busy.
+                if (nonce != null) {
+                    // The base nonce is the one this task's own base intent carries, so a fresh
+                    // delivery that is the launch intent overwrites it. Kept as "the first share of
+                    // the app's life", a later task's base share stopped matching it, and once its
+                    // nonce fell out of the five-entry list a recents reopen re-delivered it as
+                    // fresh and raised a popup for a link already dealt with.
+                    if (!restored) {
+                        setKey(BASE_SHARE_NONCE_KEY, nonce)
+                    }
+                    setKey(
+                        SHARE_NONCE_KEY,
+                        (listOf(nonce) + consumedNonces).take(5).joinToString("\n")
+                    )
+                }
+                if (shown) {
+                    handledShareUrl = shared
+                    // The first share of this task is the base intent the system keeps.
+                    if (getKey<String>(BASE_SHARE_KEY) == null) setKey(BASE_SHARE_KEY, token)
+                    // The last few links, not only the last: a cold launch by A, then a share of B,
+                    // a reclaim and a reopen from recents re-delivers A, and with one token stored
+                    // the check called it new and raised a popup for a link already dealt with.
+                    setKey(LAST_SHARE_KEY, (listOf(token) + consumed).take(5).joinToString("\n"))
+                    // The nonce was already stamped above, shown or refused.
+                }
+                // Consumed: left on the activity, a recreation with the same intent - a locale
+                // change, a process restore - raised the popup again for the old link.
+                intent.action = null
+                return
+            }
+        }
         val str = intent.dataString
         loadCache()
 
@@ -812,8 +1034,93 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     private val pluginsLock = Mutex()
     private fun onAllPluginsLoaded(success: Boolean = false) {
         ioSafe {
+            // Item 21: every launch, after the extensions are in, check every site through the
+            // Cloudflare bypass. Its own coroutine, so the rest of the loading is not held up.
+            // CF1: onAllPluginsLoaded fires once for the online load and once for the local one,
+            // and whichever finishes first is not the whole list. The pass is re-scheduled on
+            // each event and runs after the last one, so it sees every extension.
+            if (FeatureFlags.isOn(FeatureFlags.CLOUDFLARE_CHECK)) {
+                // The scheduled skip exists from here, not only once he opens the new-episode page:
+                // it runs the pass first and the episode check an hour later, which is the order he
+                // asked for. Enqueued every launch, and unique, so it is one schedule either way.
+                // applicationContext, not `this`: this line sits inside ioSafe's coroutine scope,
+                // where `this` is the scope and not the activity.
+                com.lagradost.cloudstream3.services.CloudflareSkipWorker.enqueuePeriodicWork(
+                    applicationContext
+                )
+                // Once per process: a late plugin event used to cancel the pass and start it
+                // again, which closed the window he was solving and began at the first site.
+                // Once per process, not once per activity: a locale change recreates this
+                // activity and the new instance used to run a second full pass over every site.
+                if (cloudflarePassJob == null &&
+                    !com.lagradost.cloudstream3.network.CloudflarePass.hasRunThisProcess()
+                )
+                    cloudflarePassJob = ioSafe {
+                    // The event fires after the online load, again after the repo update, and
+                    // again after the local load. Both flags are the real signal, the way
+                    // DownloadQueueService waits on them: a fixed delay could run the pass on a
+                    // partial list and spend the whole week on it.
+                    val startedAt = android.os.SystemClock.elapsedRealtime()
+                    while (isActive &&
+                        !(PluginManager.loadedOnlinePlugins && PluginManager.loadedLocalPlugins) &&
+                        android.os.SystemClock.elapsedRealtime() - startedAt < 60_000L
+                    ) {
+                        kotlinx.coroutines.delay(500)
+                    }
+                    // His cloned sites are added below, after this job is launched.
+                    val clonesAt = android.os.SystemClock.elapsedRealtime()
+                    while (isActive && !cloudflareClonesReady &&
+                        android.os.SystemClock.elapsedRealtime() - clonesAt < 10_000L
+                    ) {
+                        kotlinx.coroutines.delay(100)
+                    }
+                    // A list that is still partial after the wait is not the app's list: his
+                    // cloned custom sites are added below, under pluginsLock. Running on it spent
+                    // the process's one pass on the wrong set, so the pass waits for the next
+                    // launch instead.
+                    val complete = PluginManager.loadedOnlinePlugins &&
+                            PluginManager.loadedLocalPlugins
+                    // The pass is the whole check now: one site at a time, and the window only
+                    // when a site actually answers with a challenge. The on-open switch is its
+                    // own: the feature can stay on while the launch pass stays off.
+                    if (complete && com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                            com.lagradost.cloudstream3.utils.FeatureFlags.CLOUDFLARE_ON_OPEN
+                        ) && com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                            com.lagradost.cloudstream3.utils.FeatureFlags.CLOUDFLARE_CHECK
+                        )
+                    ) {
+                        com.lagradost.cloudstream3.network.CloudflarePass.runPass({
+                            // The pass runs off the main thread, so the strip is redrawn on it.
+                            runOnUiThread { renderCloudflareStrip() }
+                        })
+                    } else if (!complete) {
+                        // Nothing ran, so the job must not stay set: a later plugin event in this
+                        // same activity has to be able to start the pass, and only a recreated
+                        // activity could before.
+                        cloudflarePassJob = null
+                    }
+                }
+            } else {
+                // The switch is off: the scheduled skip stops too, instead of waking on his
+                // interval to do nothing for ever.
+                com.lagradost.cloudstream3.services.CloudflareSkipWorker.cancel(applicationContext)
+            }
             pluginsLock.withLock {
                 allProviders.withLock {
+                    // «آخر التحديثات»: the app's own provider, added once. This hook fires again for
+                    // each plugin load, and a second add would put a second row of the same name on
+                    // the home screen.
+                    if (!builtInsRegistered) {
+                        builtInsRegistered = true
+                        if (allProviders.none {
+                                it is com.lagradost.cloudstream3.metaproviders.LatestUpdatesProvider
+                            }
+                        ) {
+                            allProviders.add(
+                                com.lagradost.cloudstream3.metaproviders.LatestUpdatesProvider()
+                            )
+                        }
+                    }
                     // Load cloned sites after plugins have been loaded since clones depend on plugins.
                     try {
                         getKey<Array<SettingsGeneral.CustomSite>>(USER_PROVIDER_API)?.let { list ->
@@ -842,6 +1149,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     }
                 }
             }
+            cloudflareClonesReady = true
         }
     }
 
@@ -904,6 +1212,77 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         })
 
         return ret
+    }
+
+    /**
+     * The thin strip along the bottom that says what the launch pass found: the sites side by side,
+     * each with a dot for its result, green answered, red refused, grey never reached. It is the
+     * on-open switch's own screen: off means no strip, and no results yet means no strip either.
+     * The TV layout keeps the same ids so the binding still binds there, and it is never shown on
+     * a TV, which has its own bottom row.
+     */
+    private fun renderCloudflareStrip() {
+        val strip = findViewById<android.view.View>(R.id.cloudflare_strip) ?: return
+        val rows = findViewById<android.widget.LinearLayout>(R.id.cloudflare_strip_rows) ?: return
+        val flags = com.lagradost.cloudstream3.utils.FeatureFlags
+        val results = com.lagradost.cloudstream3.network.CloudflarePass.lastResults
+        val on = flags.isOn(flags.CLOUDFLARE_ON_OPEN) && flags.isOn(flags.CLOUDFLARE_CHECK)
+        // The player owns the screen. The strip is a child of the activity root, declared after
+        // the nav host, so it draws on top of whatever the host is showing - and the host is what
+        // shows the player. Nothing of the app's is drawn over the film, the strip included.
+        // Two signals, not one: playerOnTop is the nav destination, which is how GeneratorPlayer is
+        // reached today, and PlayerPresence is the app's own count of resumed player fragments - the
+        // one CloudflareSolveInterceptor, ChallengePanel and CloudflarePass ask. It also covers a
+        // player shown inside this activity without a destination change.
+        if (!on || results.isEmpty() || playerOnTop ||
+            com.lagradost.cloudstream3.ui.player.PlayerPresence.isUp || isLayout(TV or EMULATOR)
+        ) {
+            strip.isVisible = false
+            return
+        }
+        val density = resources.displayMetrics.density
+        val gap = (6 * density).toInt()
+        val dotSize = (6 * density).toInt()
+        val textColor = colorFromAttribute(R.attr.textColor)
+        rows.removeAllViews()
+        results.forEach { site ->
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(gap, gap, gap, gap)
+            }
+            val dot = android.view.View(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(
+                        when {
+                            site.ok -> android.graphics.Color.parseColor("#4CAF50")
+                            site.checked -> android.graphics.Color.parseColor("#F44336")
+                            else -> android.graphics.Color.parseColor("#9E9E9E")
+                        }
+                    )
+                }
+            }
+            row.addView(dot, android.widget.LinearLayout.LayoutParams(dotSize, dotSize))
+            row.addView(android.widget.TextView(this).apply {
+                // The word, not only the colour: a dot alone is decoration, and he asked for each
+                // site to show its result. The dot stays as the at-a-glance part.
+                text = getString(
+                    when {
+                        site.ok -> R.string.cloudflare_strip_ok
+                        site.checked -> R.string.cloudflare_strip_failed
+                        else -> R.string.cloudflare_strip_skipped
+                    },
+                    bidiIsolate(site.name)
+                )
+                textSize = 11f
+                maxLines = 1
+                setTextColor(textColor)
+                setPadding(gap, 0, 0, 0)
+            })
+            rows.addView(row)
+        }
+        strip.isVisible = true
     }
 
     var binding: ActivityMainBinding? = null
@@ -1307,6 +1686,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     }
                 }
             }
+
         }
 
         // overscan
@@ -1687,12 +2067,26 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 }
             }
 
+            // The player is the destination: nothing of the app's is drawn over it.
+            val wasPlayerOnTop = playerOnTop
+            playerOnTop = navDestination.matchDestination(R.id.navigation_player)
+            // The launch strip is one of those views: off while the player is the destination, and
+            // drawn again from the same results when he leaves it. Only on the change, so a tab
+            // switch does not rebuild the rows.
+            if (playerOnTop != wasPlayerOnTop) renderCloudflareStrip()
+
             if (navDestination.matchDestination(R.id.navigation_home)) {
                 attachBackPressedCallback("MainActivity") {
                     showConfirmExitDialog(settingsManager)
                 }
             } else detachBackPressedCallback("MainActivity")
         }
+
+        // A pass that already ran in this process has results to show; an empty list hides it. After
+        // the listener, not before it: the listener fires on registration with the destination the
+        // activity is opening on, so a recreate that restores the player has playerOnTop set before
+        // this line runs, and the strip is never drawn and then taken away.
+        renderCloudflareStrip()
 
         //val navController = findNavController(R.id.nav_host_fragment)
 
@@ -1987,7 +2381,44 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             println(providersAndroidManifestString)
         }
 
-        handleAppIntent(intent)
+        // Only a launch from recents is a restore. A destroyed activity recreated to deliver a
+        // genuinely new share carries saved state too, and treating that as a restore swallowed
+        // the share - reproducible every time with "Don't keep activities" on. The saved link is
+        // therefore only taken back for a real restore: restoring it for every recreation swallowed
+        // a re-share of the same link after the activity had been reclaimed, which on his phone is
+        // routine and is how he grabs a second quality.
+        val restoredLaunch = savedInstanceState != null &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        handledShareUrl = if (restoredLaunch) {
+            savedInstanceState?.getString(HANDLED_SHARE_KEY)
+        } else {
+            null
+        }
+        // Any relaunch that carries saved state can re-deliver the stored share: from recents, and
+        // also from the launcher icon after the process was killed while the task was kept. The
+        // token list is therefore consulted for both, and the flag above decides only one thing -
+        // whether the saved link itself is trusted.
+        handleAppIntent(intent, restored = savedInstanceState != null)
+
+        // Coming back after the process was killed while a player was open. The player itself died
+        // with the process - its generator only ever lived in memory - so the app is put back on the
+        // series he was on, and the page's own resume path opens the episode he was watching at the
+        // place he was in it, because the watch position is stored. Not for a share: that arrives
+        // as its own action and its own screen, and opening a player over it would swallow it.
+        if (savedInstanceState != null && intent?.action != Intent.ACTION_SEND) {
+            com.lagradost.cloudstream3.ui.player.PlaybackResume.takeAfterRestart()?.let { resume ->
+                window.decorView.post {
+                    runCatching {
+                        loadResult(
+                            resume.url,
+                            resume.apiName,
+                            resume.name,
+                            START_ACTION_RESUME_LATEST
+                        )
+                    }
+                }
+            }
+        }
 
         //ioSafe {
         //    runAutoUpdate()
@@ -2001,6 +2432,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             // this ensures that no unnecessary space is taken
             loadCache()
             File(filesDir, "exoplayer").deleteRecursively() // old cache
+            // Item 3: the buffer stays on the phone while the app is running - that is what makes
+            // the episode start at once when he leaves the player and comes back - and it is wiped
+            // when the app is closed from the background, which is when this activity is destroyed
+            // for good. A rotation is not a close: the delete pass in onDestroy skips a
+            // configuration change, so turning the phone cannot throw the buffer away.
             deleteFileOnExit(File(cacheDir, "exoplayer"))   // current cache
         } catch (e: Exception) {
             logError(e)

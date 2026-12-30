@@ -26,6 +26,7 @@ import com.lagradost.cloudstream3.ui.clear
 import com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter
 import com.lagradost.cloudstream3.ui.home.ParentItemAdapter
 import com.lagradost.cloudstream3.ui.search.SearchAdapter
+import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
 import com.lagradost.cloudstream3.ui.settings.Globals.updateTv
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
 import com.lagradost.cloudstream4.compose.TV
@@ -275,26 +276,68 @@ object SettingsUIScreen : SearchableSettings {
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowRating,
                         title = stringResource(R.string.show_rating),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowRating.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowEpisode,
                         title = stringResource(R.string.show_episode_text),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowEpisode.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowTitle,
                         title = stringResource(R.string.show_title),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowTitle.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowHd,
                         title = stringResource(R.string.show_hd),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowHd.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowDub,
                         title = stringResource(R.string.show_dub),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowDub.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.ui.posterShowSub,
                         title = stringResource(R.string.show_sub),
+                        // N2: the poster reads a cache that only MainActivity refreshed, so a
+                        // change here only took effect after a restart.
+                        onValueChanged = { value ->
+                            settings.ui.posterShowSub.set(value)
+                            SearchResultBuilder.updateCache(activity)
+                            false
+                        },
                     ),
                 )
             )

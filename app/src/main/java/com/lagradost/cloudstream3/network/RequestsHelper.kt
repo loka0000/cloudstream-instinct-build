@@ -5,6 +5,7 @@ import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.mvvm.safe
+import com.lagradost.cloudstream3.utils.FeatureFlags
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
@@ -17,7 +18,11 @@ import java.security.Security
 
 // Backwards compatible constructor, mark as deprecated later
 fun Requests.initClient(context: Context) {
-    this.baseClient = buildDefaultClient(context)
+    // The app's own client always carries the Cloudflare work. The no-cloudflare build exists for
+    // the image loader, which builds a client per fetch; going through it here dropped the jar and
+    // the interceptors for the rest of the session the moment a DNS or auto-download setting
+    // rebuilt the client, with nothing in the UI saying the feature had gone.
+    this.baseClient = buildDefaultClient(context, false, cloudflare = true)
 }
 
 /** Only use ignoreSSL if you know what you are doing*/
@@ -28,11 +33,16 @@ fun Requests.initClient(context: Context, ignoreSSL: Boolean = false) {
 
 // Backwards compatible constructor, mark as deprecated later
 fun buildDefaultClient(context: Context): OkHttpClient {
-    return buildDefaultClient(context, false)
+    // The image loader builds a client per fetch; the Cloudflare work must not ride on it.
+    return buildDefaultClient(context, false, cloudflare = false)
 }
 
 /** Only use ignoreSSL if you know what you are doing*/
-fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClient {
+fun buildDefaultClient(
+    context: Context,
+    ignoreSSL: Boolean = false,
+    cloudflare: Boolean = true,
+): OkHttpClient {
     safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
     
     val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
@@ -43,6 +53,25 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         .apply {
             if (ignoreSSL) {
                 ignoreAllSSLErrors()
+            }
+            // Cloudflare step 1: the client and the WebViews share one cookie store, so a
+            // clearance a window earns is what the app sends. Behind the switch, because it
+            // touches every request in the app.
+            if (cloudflare) {
+                // One jar for both jobs: it saves what a window earns, and the merge interceptor
+                // below reads the same store. It is not used for answering requests any more -
+                // BridgeInterceptor replaces the Cookie header with whatever a jar returns, which
+                // dropped a provider's own session on a managed host.
+                val webViewJar = WebViewCookieJar()
+                cookieJar(webViewJar)
+                // The solve interceptor goes FIRST: it decides whether a host becomes managed,
+                // and the agent interceptor behind it then applies to the retry as well. Both
+                // read the switch on every request, so turning it off needs no restart.
+                addInterceptor(CloudflareSolveInterceptor())
+                addInterceptor(CloudflareUserAgent())
+                // Last, so it sees the request as the two above left it, and before the bridge,
+                // which is the only place the provider's own Cookie header is still visible.
+                addInterceptor(CloudflareCookieMerge(webViewJar))
             }
         }
         .cache(

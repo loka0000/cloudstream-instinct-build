@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The blackout rectangle while it is being moved or resized: same cover with a dashed
+     edge, so its bounds are visible against a dark picture. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/black" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/white"
+        android:dashWidth="6dp"
+        android:dashGap="4dp" />
+</shape>

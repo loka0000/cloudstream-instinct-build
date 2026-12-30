@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.utils
 
+import com.lagradost.cloudstream3.utils.FeatureFlags
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -88,10 +90,17 @@ import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.disableBackPre
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.enableBackPressedCallback
 
 object UIHelper {
-    val Int.toPx: Int get() = (this * Resources.getSystem().displayMetrics.density).toInt()
-    val Float.toPx: Float get() = (this * Resources.getSystem().displayMetrics.density)
-    val Int.toDp: Int get() = (this / Resources.getSystem().displayMetrics.density).toInt()
-    val Float.toDp: Float get() = (this / Resources.getSystem().displayMetrics.density)
+    /**
+     * dp to pixels, at the density the app is actually drawn at.
+     *
+     * Resources.getSystem() answers with the device's own density, which ignores the display-size
+     * slider: at 120% every offset, padding, corner radius and elevation computed here was drawn
+     * smaller than the dp it was meant to be, in about fifty-five call sites at once.
+     */
+    val Int.toPx: Int get() = (this * DensityScale.scaledDensity()).toInt()
+    val Float.toPx: Float get() = (this * DensityScale.scaledDensity())
+    val Int.toDp: Int get() = (this / DensityScale.scaledDensity()).toInt()
+    val Float.toDp: Float get() = (this / DensityScale.scaledDensity())
 
     fun Context.checkWrite(): Boolean {
         return (ContextCompat.checkSelfPermission(
@@ -207,16 +216,88 @@ object UIHelper {
         listView.requestLayout()
     }
 
+    /**
+     * How many posters fit across the library.
+     *
+     * It used to be a fixed 3 in portrait and 6 in landscape with nothing stored, so the display
+     * sheet had no column count to change. The number he sets is kept per orientation - a count
+     * that suits portrait is wrong in landscape - and falls back to the old fixed numbers when he
+     * has not chosen one.
+     */
     fun Context.getSpanCount(isHorizontal:Boolean=false): Int {
-//        val compactView = false
-        val spanCountLandscape = if (isHorizontal) 3 else 6
-        val spanCountPortrait = if (isHorizontal) 2 else 3
-        val orientation = resources.configuration.orientation
-
-        return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            spanCountLandscape
-        } else spanCountPortrait
+        val fallback = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            if (isHorizontal) 3 else 6
+        } else {
+            if (isHorizontal) 2 else 3
+        }
+        val key = if (isHorizontal) LIBRARY_COLUMNS_HORIZONTAL else LIBRARY_COLUMNS
+        val stored = getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE).getInt(key, -1)
+        return if (stored <= 0) fallback else stored.coerceIn(MIN_COLUMNS, MAX_COLUMNS)
     }
+
+    /**
+     * The library's own column count. List mode is one poster per row, but only the library can
+     * draw that row - search and the home rows share getSpanCount and must keep their own count.
+     */
+    fun Context.librarySpanCount(isHorizontal: Boolean = false): Int =
+        if (isLibraryList()) 1 else getSpanCount(isHorizontal)
+
+    /** Stores the column count the display sheet chose, for the orientation he is in now. */
+    fun Context.setSpanCount(count: Int, isHorizontal: Boolean = false) {
+        val key = if (isHorizontal) LIBRARY_COLUMNS_HORIZONTAL else LIBRARY_COLUMNS
+        getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(key, count.coerceIn(MIN_COLUMNS, MAX_COLUMNS))
+            .apply()
+    }
+
+    /** Whether the library draws one poster per row instead of a grid. */
+    fun Context.isLibraryList(): Boolean =
+        // The display sheet's switch: off means the library keeps its grid, whatever the sheet last
+        // saved, so the switch turns the change off rather than only hiding the way to it.
+        FeatureFlags.isOn(FeatureFlags.LIBRARY_DISPLAY_SHEET) &&
+            getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE).getBoolean(LIBRARY_LIST, false)
+
+    fun Context.setLibraryList(list: Boolean) {
+        getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(LIBRARY_LIST, list)
+            .apply()
+    }
+
+    /** Whether the library shows how many titles it is holding. */
+    fun Context.showLibraryCount(): Boolean =
+        FeatureFlags.isOn(FeatureFlags.LIBRARY_DISPLAY_SHEET) &&
+            getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE).getBoolean(LIBRARY_COUNT, false)
+
+    fun Context.setShowLibraryCount(show: Boolean) {
+        getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(LIBRARY_COUNT, show)
+            .apply()
+    }
+
+    /** Whether the library offers the continue button that jumps back to what he was watching. */
+    fun Context.showContinueButton(): Boolean =
+        FeatureFlags.isOn(FeatureFlags.LIBRARY_DISPLAY_SHEET) &&
+            getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(LIBRARY_CONTINUE, true)
+
+    fun Context.setShowContinueButton(show: Boolean) {
+        getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(LIBRARY_CONTINUE, show)
+            .apply()
+    }
+
+    const val MIN_COLUMNS = 2
+    const val MAX_COLUMNS = 8
+    private const val LIBRARY_PREFS = "library_display"
+    private const val LIBRARY_LIST = "list_mode"
+    private const val LIBRARY_COUNT = "show_count"
+    private const val LIBRARY_CONTINUE = "show_continue"
+    private const val LIBRARY_COLUMNS = "columns_portrait"
+    private const val LIBRARY_COLUMNS_HORIZONTAL = "columns_horizontal"
 
     fun Fragment.hideKeyboard() {
         activity?.window?.decorView?.clearFocus()

@@ -164,8 +164,26 @@ abstract class BaseAdapter<
         viewType: Int
     ) = onCreateHeader(parent)
 
-    override fun onViewAttachedToWindow(holder: ViewHolderState<S>) {}
+    /**
+     * A row that comes back on screen starts the stats listener again.
+     *
+     * A row scrolled off goes into the RecyclerView's view cache and comes back attached WITHOUT a
+     * rebind, because the cache returns the holder as it is: bind alone left that row deaf to every
+     * scan until it was scrolled far enough to be recycled and rebound.
+     */
+    final override fun onViewAttachedToWindow(holder: ViewHolderState<S>) {
+        // No view is named here: the watcher's host is the list itself. A row can be bound by a
+        // prefetch and never attached, so a guard that asked a row dropped refreshes while the list
+        // was on screen.
+        if (showsPosterStats) statsWatcher.note()
+        onHolderAttached(holder)
+    }
+
     override fun onViewDetachedFromWindow(holder: ViewHolderState<S>) {}
+
+    /** The holder's own attach. Override this rather than [onViewAttachedToWindow], which the
+     * stats listener needs. */
+    open fun onHolderAttached(holder: ViewHolderState<S>) {}
 
     @Suppress("UNCHECKED_CAST")
     fun save(recyclerView: RecyclerView) {
@@ -195,20 +213,51 @@ abstract class BaseAdapter<
     }
 
     private val attachListener = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewAttachedToWindow(v: View) {
+            if (v !is RecyclerView) return
+            // The list itself came back on screen. A row that comes back from the parent's view
+            // cache produces no bind and no holder attach - RecyclerView returns the cached holder
+            // as it is and does not lay the inner list out again - so this is the only event such a
+            // row produces, and without a rebind here its numbers stay dead until it is recycled.
+            // No rebind here: the watcher rebinds only when a scan landed while the list was off
+            // screen, so a page that comes back with nothing new does not rebind every poster.
+            if (showsPosterStats) statsWatcher.start(v)
+        }
+
         override fun onViewDetachedFromWindow(v: View) {
             if (v !is RecyclerView) return
+            // The list left the screen: nothing is going to rebind it, and the listener must not
+            // outlive it. RecyclerView only calls onDetachedFromRecyclerView from setAdapter, which
+            // this app never does with null.
+            statsWatcher.stop()
             save(v)
         }
     }
 
+    /**
+     * Whether this list shows posters, so a stats scan rebinds it.
+     *
+     * The counts are scanned on a background thread after the first grid is already on screen: a
+     * poster bound before that kept the number it bound with until it was scrolled away.
+     */
+    protected open val showsPosterStats: Boolean get() = false
+
+    private val statsWatcher = com.lagradost.cloudstream3.ui.PosterStatsWatcher {
+        if (showsPosterStats) notifyDataSetChanged()
+    }
+
     final override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         recyclerView.addOnAttachStateChangeListener(attachListener)
+        // The host is recorded here, but nothing listens yet: setAdapter reaches this even for a
+        // RecyclerView that is never put on screen, and a listener registered then was never
+        // released. The attach listener above registers when the list really appears.
+        if (showsPosterStats) statsWatcher.note(recyclerView)
         super.onAttachedToRecyclerView(recyclerView)
     }
 
     final override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
         recyclerView.removeOnAttachStateChangeListener(attachListener)
+        statsWatcher.stop()
         super.onDetachedFromRecyclerView(recyclerView)
     }
 
@@ -278,6 +327,10 @@ abstract class BaseAdapter<
     }
 
     final override fun onBindViewHolder(holder: ViewHolderState<S>, position: Int) {
+        // Binding starts the stats listener too, not only attaching: a home row keeps its adapter
+        // across recycling, so a row that scrolled away and came back is bound again without ever
+        // being attached again. The host stays the list the watcher was given.
+        if (showsPosterStats) statsWatcher.note()
         when (getItemViewType(position) and TYPE_MASK) {
             CONTENT -> {
                 val realPosition = position - headers

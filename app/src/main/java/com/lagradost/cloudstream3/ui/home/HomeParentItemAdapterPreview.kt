@@ -57,7 +57,6 @@ import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showOptionSelectStringRes
 import com.lagradost.cloudstream3.utils.UIHelper.fixPaddingStatusbarMargin
-import com.lagradost.cloudstream3.utils.UIHelper.fixPaddingStatusbarView
 import com.lagradost.cloudstream3.utils.UIHelper.populateChips
 import androidx.core.graphics.toColorInt
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
@@ -119,7 +118,7 @@ class HomeParentItemAdapterPreview(
         }
     }
 
-    override fun onViewAttachedToWindow(holder: ViewHolderState<Bundle>) {
+    override fun onHolderAttached(holder: ViewHolderState<Bundle>) {
         when (holder) {
             is HeaderViewHolder -> {
                 holder.onViewAttachedToWindow()
@@ -197,20 +196,59 @@ class HomeParentItemAdapterPreview(
                     viewModel.click(callback)
                     return@ResumeItemAdapter
                 }
+                val isFolder = com.lagradost.cloudstream3.utils.social.SocialFolderItem
+                    .isFolder(callback.card.url)
                 callback.view.context?.getActivity()?.showOptionSelectStringRes(
                     callback.view,
                     callback.card.posterUrl,
-                    listOf(
+                    // The folder is not a watch record: "remove watching" on it closed the sheet
+                    // and changed nothing, because the only card this row can remove is a resume
+                    // record. Its menu offers the one thing it can do, and says what that is:
+                    // action_open_watching is translated as "المزيد من المعلومات", which is not
+                    // what this entry does.
+                    // The folder's second entry is his «مسح»: it takes the folder out of this row
+                    // and leaves it in the library, where it can always be opened again.
+                    if (isFolder) listOf(
+                        R.string.action_open_folder,
+                        R.string.social_folder_remove_from_row
+                    ) else listOf(
                         R.string.action_open_watching,
                         R.string.action_remove_watching
                     ),
-                    listOf(
+                    if (isFolder) listOf(
+                        R.string.action_open_folder,
+                        R.string.social_folder_remove_from_row
+                    ) else listOf(
                         R.string.action_open_play,
                         R.string.action_open_watching,
                         R.string.action_remove_watching
                     )
                 ) { (isTv, actionId) ->
-                    when (actionId + if (isTv) 0 else 1) {
+                    if (isFolder) {
+                        // index 1 is «مسح». On a phone the list that is shown is the first one, so
+                        // the id is that list's own index; the folder has no third entry.
+                        if (actionId == 1) {
+                            com.lagradost.cloudstream3.utils.social.SocialFolderItem
+                                .setHiddenFromRow(true)
+                            viewModel.reloadStored()
+                            return@showOptionSelectStringRes
+                        }
+                        viewModel.click(
+                            SearchClickCallback(
+                                SEARCH_ACTION_LOAD,
+                                callback.view,
+                                -1,
+                                callback.card
+                            )
+                        )
+                        return@showOptionSelectStringRes
+                    }
+                    // The popup that would show the three-item list is switched off, so the list
+                    // that is actually shown is (More Info, Remove watching): index 0 opens the
+                    // series, which is what its label says, and index 1 removes. An intermediate
+                    // patch read index 0 as play; the tree at HEAD never did.
+                    val action = if (isTv) actionId else if (actionId == 0) 1 else 2
+                    when (action) {
                         // play
                         0 -> {
                             viewModel.click(
@@ -316,6 +354,9 @@ class HomeParentItemAdapterPreview(
         private val previewViewpagerText: ViewGroup =
             itemView.findViewById(R.id.home_preview_viewpager_text)
 
+        private val previewTitleHolder: View? =
+            itemView.findViewById(R.id.home_preview_title_holder)
+
         // private val previewHeader: FrameLayout = itemView.findViewById(R.id.home_preview)
         private val resumeHolder: View = itemView.findViewById(R.id.home_watch_holder)
         private val resumeRecyclerView: RecyclerView =
@@ -339,6 +380,51 @@ class HomeParentItemAdapterPreview(
             itemView.findViewById(R.id.alternative_account_padding)
 
         private val homeNonePadding: View = itemView.findViewById(R.id.home_none_padding)
+
+        /**
+         * True once the home page has actually loaded. The rows under the bar are the app's own
+         * stored lists, so they belong on screen when there is a page beside them: while the page is
+         * loading the shimmer is drawn behind them and shows through the gaps, and while it has
+         * failed the error block is centred over them and they showed through its text.
+         *
+         * It is the page's state, not the preview's. The preview fails on its own while the page
+         * succeeds - an empty home page, or every sampled hero item failing (HomeViewModel.kt:418-428)
+         * - and with the "none" provider the page still succeeds with nothing in it; in both cases
+         * the rows are all he has, so they stay.
+         */
+        private var pageSucceeded = false
+        private var resumeItems: List<SearchResponse> = emptyList()
+        private var bookmarkItems: Pair<Boolean, List<SearchResponse>> = false to emptyList()
+
+        /**
+         * The page observer, kept so it can be replaced without touching anyone else's.
+         *
+         * It must not go through this file's View.observe: that one calls
+         * liveData.removeObservers(owner) before observing, and the owner here is the fragment's,
+         * which has registered its own observer on this same LiveData. That call removed the whole
+         * page handler - the rows, the shimmer and the error state - for the life of the view.
+         */
+        private val pageObserver =
+            androidx.lifecycle.Observer<Resource<Map<String, HomeViewModel.ExpandableHomepageList>>> { data ->
+                pageSucceeded = data is Resource.Success
+                applyRowVisibility()
+            }
+
+        private fun applyRowVisibility() {
+            // The row stays and only its cards go. home_watch_holder is the whole block - the
+            // title and the three status chips that pick which library list the row shows - so
+            // tying it to "has series" hid the only control that could bring the series back the
+            // moment the chosen list was empty or the row was folded. The cards are what an empty
+            // list is about, so the cards are what hides.
+            resumeHolder.isVisible = pageSucceeded
+            resumeRecyclerView.isVisible = resumeItems.isNotEmpty()
+            // The three status chips - أشاهدها / أخطط لمشاهدته / في الانتظار - live inside
+            // home_bookmarked_holder, under the continue-watching row, so tying that block to
+            // "has bookmarked series" hid the only control that picks which library list the row
+            // shows. The block stays for the chips; the cards are what follows the list.
+            bookmarkHolder.isVisible = pageSucceeded
+            bookmarkRecyclerView.isVisible = bookmarkItems.first
+        }
 
         fun onSelect(item: LoadResponse, position: Int) {
             (binding as? FragmentHomeHeadTvBinding)?.apply {
@@ -410,7 +496,29 @@ class HomeParentItemAdapterPreview(
                     )
                 }
             }
+            (binding as? FragmentHomeHeadTvBinding)?.apply {
+                // N4: the television home had no bell, and the block below only reaches the phone
+                // binding.
+                homeAlerts.isVisible = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                    com.lagradost.cloudstream3.utils.FeatureFlags.NEW_EPISODES
+                )
+                homeAlerts.setOnClickListener { view ->
+                    view.context.startActivity(
+                        com.lagradost.cloudstream3.ui.alerts.NewEpisodesActivity.intent(view.context)
+                    )
+                }
+            }
             (binding as? FragmentHomeHeadBinding)?.apply {
+                // Item 35: the new-episode page sits beside the top-right icons, one tap away.
+                homeAlerts.isVisible = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                    com.lagradost.cloudstream3.utils.FeatureFlags.NEW_EPISODES
+                )
+                homeAlerts.setOnClickListener { view ->
+                    view.context.startActivity(
+                        com.lagradost.cloudstream3.ui.alerts.NewEpisodesActivity.intent(view.context)
+                    )
+                }
+
                 //homePreviewImage.setImage(item.posterUrl, item.posterHeaders)
 
                 homePreviewPlay.setOnClickListener { view ->
@@ -517,15 +625,15 @@ class HomeParentItemAdapterPreview(
             bookmarkRecyclerView.setRecycledViewPool(HomeChildItemAdapter.sharedPool)
             bookmarkRecyclerView.adapter = bookmarkAdapter
 
-            resumeRecyclerView.setLinearListLayout(
-                nextLeft = R.id.nav_rail_view,
-                nextRight = FOCUS_SELF
-            )
-
-            bookmarkRecyclerView.setLinearListLayout(
-                nextLeft = R.id.nav_rail_view,
-                nextRight = FOCUS_SELF
-            )
+            // The same direction rule the page rows use: in Arabic the pair is the other way round,
+            // or the remote cannot leave the row toward the rail and jumps across the screen the
+            // other way. See rowFocusTargets.
+            rowFocusTargets(resumeRecyclerView).let { (nextLeft, nextRight) ->
+                resumeRecyclerView.setLinearListLayout(nextLeft = nextLeft, nextRight = nextRight)
+            }
+            rowFocusTargets(bookmarkRecyclerView).let { (nextLeft, nextRight) ->
+                bookmarkRecyclerView.setLinearListLayout(nextLeft = nextLeft, nextRight = nextRight)
+            }
 
             fixPaddingStatusbarMargin(topPadding)
 
@@ -618,10 +726,31 @@ class HomeParentItemAdapterPreview(
                     }
                 }
 
+                // The bell points its left and right at the two 0.1dp stubs beside the hero, and
+                // those bounce focus back into it. That bounce had nowhere to land while the hero
+                // is out of the focus order - not focusable during loading, gone after a failure -
+                // so the highlight stayed on a view whose outline is suppressed and read as the
+                // remote losing the selection. It now falls through to something that is really
+                // there.
+                fun focusHeroOrNearest() {
+                    if (homePreviewInfoBtt.isVisible && homePreviewInfoBtt.isFocusable &&
+                        homePreviewInfoBtt.requestFocus()
+                    ) {
+                        return
+                    }
+                    if (homeAlerts.isVisible && homeAlerts.isFocusable && homeAlerts.requestFocus()) {
+                        return
+                    }
+                    // Last resort: the rail's Home item, which is always on screen.
+                    (activity as? MainActivity)?.binding?.navRailView
+                        ?.findViewById<NavigationBarItemView>(R.id.navigation_home)
+                        ?.requestFocus()
+                }
+
                 homePreviewHiddenNextFocus.setOnFocusChangeListener { _, hasFocus ->
                     if (!hasFocus) return@setOnFocusChangeListener
                     previewViewpager.setCurrentItem(previewViewpager.currentItem + 1, true)
-                    homePreviewInfoBtt.requestFocus()
+                    focusHeroOrNearest()
                 }
 
                 homePreviewHiddenPrevFocus.setOnFocusChangeListener { _, hasFocus ->
@@ -633,9 +762,30 @@ class HomeParentItemAdapterPreview(
                         )?.requestFocus()
                     } else {
                         previewViewpager.setCurrentItem(previewViewpager.currentItem - 1, true)
-                        binding.homePreviewInfoBtt.requestFocus()
-                        //binding.homePreviewPlayBtt.requestFocus()
+                        focusHeroOrNearest()
                     }
+                }
+            }
+
+            // Item 35: the bell follows its switch, not the preview. With the "none" provider or
+            // a preview that comes back empty, onSelect never runs and this was the only way in.
+            val alertsOn = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                com.lagradost.cloudstream3.utils.FeatureFlags.NEW_EPISODES
+            )
+            (binding as? FragmentHomeHeadBinding)?.homeAlerts?.apply {
+                isVisible = alertsOn
+                setOnClickListener { view ->
+                    view.context.startActivity(
+                        com.lagradost.cloudstream3.ui.alerts.NewEpisodesActivity.intent(view.context)
+                    )
+                }
+            }
+            (binding as? FragmentHomeHeadTvBinding)?.homeAlerts?.apply {
+                isVisible = alertsOn
+                setOnClickListener { view ->
+                    view.context.startActivity(
+                        com.lagradost.cloudstream3.ui.alerts.NewEpisodesActivity.intent(view.context)
+                    )
                 }
             }
 
@@ -654,14 +804,37 @@ class HomeParentItemAdapterPreview(
             }
         }
 
+        /**
+         * Item 1 of the second review: the bell and the search field sit inside the hero block, and
+         * the block was hidden whole on loading and on failure, so with the "none" provider or a
+         * home page that errored the bell went with it and the new-episodes page could not be
+         * reached from Home at all. HomeHeroBlock keeps the block visible and hides only the
+         * hero's own children, and the render test drives that same function.
+         */
+        private fun showHeroBlock(show: Boolean) {
+            HomeHeroBlock.show(
+                block = previewViewpagerText,
+                titleHolder = previewTitleHolder,
+                alternativeAccount = alternativeAccountPadding,
+                show = show,
+                blockHeightPx = itemView.resources.getDimensionPixelSize(
+                    R.dimen.home_preview_block_height
+                ),
+                isPhone = binding is FragmentHomeHeadBinding,
+            )
+        }
+
         private fun updatePreview(preview: Resource<Pair<Boolean, List<LoadResponse>>>) {
-            if (preview is Resource.Success) {
-                homeNonePadding.apply {
-                    val params = layoutParams
-                    params.height = 0
-                    layoutParams = params
-                }
-            } else fixPaddingStatusbarView(homeNonePadding)
+            // The bar carries the status-bar inset itself (fixPaddingStatusbarMargin above), so
+            // this spacer stays at zero in every state. It used to take the same inset again
+            // whenever the preview was not Success, and that only became visible once the hero
+            // block stopped being hidden: the bar sat one status bar too low while loading or on
+            // failure, then jumped up when the page arrived.
+            homeNonePadding.apply {
+                val params = layoutParams
+                params.height = 0
+                layoutParams = params
+            }
 
             when (preview) {
                 is Resource.Success -> {
@@ -685,10 +858,12 @@ class HomeParentItemAdapterPreview(
                     }*/
 
                     previewViewpager.isVisible = true
-                    previewViewpagerText.isVisible = true
-                    alternativeAccountPadding?.isVisible = false
+                    showHeroBlock(true)
                     (binding as? FragmentHomeHeadTvBinding)?.apply {
                         homePreviewInfoBtt.isVisible = true
+                        // It has its click listener by now - onSelect ran just below on the first
+                        // page - so it can take focus again.
+                        homePreviewInfoBtt.isFocusable = true
                     }
                     // Explicitly bind the current item to ensure instant loading
                     val currentPos = previewViewpager.currentItem
@@ -700,9 +875,20 @@ class HomeParentItemAdapterPreview(
 
                 is Resource.Loading -> {
                     previewViewpager.isGone = true
-                    previewViewpagerText.isGone = true
-                    homePreviewShimmer?.isVisible = true
-                    homePreviewShimmer?.startShimmer()
+                    // The block stays: the bell and the search field live inside it, and hiding it
+                    // took them off the screen in the very states they were added for.
+                    showHeroBlock(false)
+                    // The shimmer is a match_parent child of that block, so it has no place in the
+                    // bar-only height; it stays hidden exactly as it effectively was before.
+                    homePreviewShimmer?.stopShimmer()
+                    homePreviewShimmer?.isGone = true
+                    // The hero card is still on screen here and has no listener yet - that is set
+                    // in onSelect, which only runs on Success - so on a television a down press
+                    // from the provider button landed on it and the centre button did nothing for
+                    // the length of the load. It takes focus again when the page arrives.
+                    (binding as? FragmentHomeHeadTvBinding)?.apply {
+                        homePreviewInfoBtt.isFocusable = false
+                    }
                 }
 
                 else -> {
@@ -710,9 +896,10 @@ class HomeParentItemAdapterPreview(
                     homePreviewShimmer?.isGone = true
                     previewAdapter.submitList(listOf())
                     previewViewpager.setCurrentItem(0, false)
-                    previewViewpager.isVisible = false
-                    previewViewpagerText.isVisible = false
-                    alternativeAccountPadding?.isVisible = true
+                    // Gone, not invisible: an invisible match_parent pager still measures, and the
+                    // block now shrinks to its bar by wrapping its children.
+                    previewViewpager.isGone = true
+                    showHeroBlock(false)
                     (binding as? FragmentHomeHeadTvBinding)?.apply {
                         homePreviewInfoBtt.isVisible = false
                     }
@@ -722,7 +909,8 @@ class HomeParentItemAdapterPreview(
         }
 
         private fun updateResume(resumeWatching: List<SearchResponse>) {
-            resumeHolder.isVisible = resumeWatching.isNotEmpty()
+            resumeItems = resumeWatching
+            applyRowVisibility()
             resumeAdapter.submitList(resumeWatching)
 
             if (
@@ -751,8 +939,9 @@ class HomeParentItemAdapterPreview(
         }
 
         private fun updateBookmarks(data: Pair<Boolean, List<SearchResponse>>) {
-            val (visible, list) = data
-            bookmarkHolder.isVisible = visible
+            val list = data.second
+            bookmarkItems = data
+            applyRowVisibility()
             bookmarkAdapter.submitList(list)
 
             if (
@@ -790,6 +979,13 @@ class HomeParentItemAdapterPreview(
             previewViewpager.apply {
                 observe(viewModel.preview) {
                     updatePreview(it)
+                }
+                // The rows follow the page, and this one does not go through View.observe: that
+                // extension removes every observer the LiveData has for this owner, and the
+                // fragment has its own on the page LiveData. Only our own observer is replaced.
+                itemView.findViewTreeLifecycleOwner()?.let { owner ->
+                    viewModel.page.removeObserver(pageObserver)
+                    viewModel.page.observe(owner, pageObserver)
                 }
                 /*if (binding is FragmentHomeHeadTvBinding) {
                     observe(viewModel.apiName) { name ->

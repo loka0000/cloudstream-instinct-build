@@ -61,10 +61,31 @@ val generateGitHash = tasks.register<GenerateGitHashTask>("generateGitHash") {
     outputDir.set(layout.buildDirectory.dir("generated/git"))
 }
 
+val INSTINCT_BUILD = 20
+
+/**
+ * The screenshot tests are pictures, not the gate. On byte-identical trees they have failed one
+ * run and passed the next, and every such round costs a build for nothing. They are kept in the
+ * tree and can be run by hand, and they are out of the unit-test task that gates a compile, so a
+ * red run means the code is wrong.
+ */
+tasks.withType<Test>().configureEach {
+    // A picture is not the gate. The render classes stay out of the unit-test task unless the
+    // render step asks for them with -PinstinctRenders; without that property the compile gate
+    // behaves exactly as it always has.
+    if (!providers.gradleProperty("instinctRenders").isPresent) {
+        filter {
+            excludeTestsMatching("*RenderTest")
+        }
+    }
+}
+
 android {
     @Suppress("UnstableApiUsage")
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // The screenshot test inflates real layouts, so the resources have to be there.
+        unitTests.isIncludeAndroidResources = true
     }
 
     // Looks like google likes to add metadata only they can read https://gitlab.com/IzzyOnDroid/repo/-/work_items/491
@@ -107,7 +128,16 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = libs.versions.versionCode.get().toInt()
-        versionName = libs.versions.versionName.get()
+        // This fork names itself, so an installed build can be told apart from the official app.
+        // The three numbers stay exactly as they are and the fork's number is appended, so the
+        // updater's regex still reads 4.9.1 and a build is never mistaken for another.
+        versionName = libs.versions.versionName.get() + "-instinct-" + INSTINCT_BUILD
+
+        // Item 19: yt-dlp ships its python and ffmpeg payload per ABI. Only the two phone ABIs are
+        // kept; x86 and x86_64 are emulators and would add about 103 MB to the APK.
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+        }
 
         manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
 
@@ -133,6 +163,23 @@ android {
             "String",
             "MAL_KEY",
             "\"" + (System.getenv("MAL_KEY") ?: localProperties["mal.key"]) + "\""
+        )
+        // TMDB's key was a literal inside two source files, in a tree that is published. It is read
+        // here the way the other keys are, and the key the app already shipped is the fallback, so
+        // nothing changes for him today: a key of his own replaces it with no code change, and a
+        // build with none can say the source is unavailable instead of failing quietly.
+        buildConfigField(
+            "String",
+            "TMDB_KEY",
+            "\"" + (System.getenv("TMDB_KEY") ?: localProperties["tmdb.key"]
+                ?: "e6333b32409e02a4a6eba6fb7ff866bb") + "\""
+        )
+        // MyAnimeList refuses a token exchange that carries no client secret, so the secret is
+        // read here the same way the id is: environment first, then local.properties.
+        buildConfigField(
+            "String",
+            "MAL_SECRET",
+            "\"" + (System.getenv("MAL_SECRET") ?: localProperties["mal.secret"]) + "\""
         )
         buildConfigField(
             "String",
@@ -166,6 +213,11 @@ android {
     productFlavors {
         create("stable") {
             dimension = "state"
+            // The stable build carries the official package name, so it is the one he installs;
+            // sign it with the same key the prerelease flavor uses, when that key is present.
+            if (signingConfigs.names.contains("prerelease")) {
+                signingConfig = signingConfigs.getByName("prerelease")
+            }
         }
         create("prerelease") {
             dimension = "state"
@@ -214,10 +266,25 @@ android {
     namespace = "com.lagradost.cloudstream3"
 }
 
+// The search screen's renders drive the real fragment, which needs the host activity the debug
+// manifest declares, so they run in the render step that asks for them and are skipped by every
+// other unit-test pass instead of failing there for a missing manifest entry.
+tasks.withType<Test>().configureEach {
+    systemProperty("instinctSearchRenders", project.hasProperty("instinctRenders").toString())
+}
+
 dependencies {
     // Testing
     testImplementation(libs.junit)
+    // Renders the tracking screens off the phone, so he can see them before any release.
+    testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation(libs.json)
+    // The search screen's renders run the real fragment, so its pictures are the screen's own state
+    // and not a copy of it. On the test classpath so every variant compiles it, and in the debug
+    // build so the fragment's host activity is in the manifest Robolectric starts it from.
+    testImplementation("androidx.fragment:fragment-testing:1.8.9")
+    debugImplementation("androidx.fragment:fragment-testing:1.8.9")
+    testImplementation("androidx.test:core:1.6.1")
     androidTestImplementation(libs.core)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.ext.junit)
@@ -254,10 +321,15 @@ dependencies {
     // Anime-db for filler
     implementation(libs.anime.db)
 
+    // Item 19: downloading from YouTube, TikTok and Instagram (yt-dlp behind a Kotlin wrapper)
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+
     // PlayBack
     implementation(libs.colorpicker) // Subtitle Color Picker
     implementation(libs.newpipeextractor) // For Trailers
     implementation(libs.juniversalchardet) // Subtitle Decoding
+    implementation(libs.mlkit.translate) // On-device machine translation for subtitles
 
     // UI Stuff
     implementation(libs.shimmer) // Shimmering Effect (Loading Skeleton)
@@ -273,6 +345,11 @@ dependencies {
     implementation(libs.ksoup) // HTML Parser
     implementation(libs.rhino) // Run JavaScript
     implementation(libs.safefile) // To Prevent the URI File Fu*kery
+
+    // DLNA is the app's own engine under remote/dlna: it replaced the UPnPCast library, and the
+    // vendored AAR that used to sit here was left declared with nothing importing it. nanohttpd
+    // stays: the local file server that serves a stream to the set is built on it.
+    implementation(libs.nanohttpd)
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio) // NIO Flavor Needed for NewPipeExtractor
     implementation(libs.conscrypt.android) // To Fix SSL Fu*kery on Android 9
     implementation(libs.jackson.module.kotlin) // JSON Parser

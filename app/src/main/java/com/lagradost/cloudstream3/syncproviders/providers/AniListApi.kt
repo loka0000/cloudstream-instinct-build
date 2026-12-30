@@ -47,6 +47,8 @@ class AniListApi : SyncAPI() {
     override val createAccountUrl = "$mainUrl/signup"
     override val syncIdName = SyncIdName.Anilist
 
+    override fun isConfigured(): Boolean = isKeyPresent(key)
+
     override fun loginRequest(): AuthLoginPage? =
         AuthLoginPage("https://anilist.co/api/v2/oauth/authorize?client_id=$key&response_type=token")
 

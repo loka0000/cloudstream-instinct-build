@@ -2364,16 +2364,37 @@ constructor(
 
     override fun getTotalEpisodeIndex(episode: Int, season: Int): Int {
         val displayMap = this.seasonNames?.associate { it.season to it.displaySeason } ?: emptyMap()
+        fun seasonOf(episodeData: Episode): Int =
+            displayMap[episodeData.season] ?: episodeData.season ?: Int.MIN_VALUE
+        // The status with the most episodes is the one the numbering is read from: a dub list can be
+        // a handful of episodes, and counting both lists would count the same episode twice.
+        val richest = this.episodes.values.maxByOrNull { it.size } ?: return episode
+        val dated = richest.filter { (it.episode ?: 0) > 0 }
+        // Nothing to count from: the page's own number is the only one there is.
+        if (dated.isEmpty()) return episode
+        // A page that numbers the whole show in one run - season 2 listed 25..44 - already carries
+        // show-wide numbers, and adding the earlier seasons to 25 wrote 49 to the tracker. A season
+        // that merely starts above 1 is not that: a page that lists only the second half of a season
+        // starts at 8 with nothing above it, and reading it as show-wide wrote 8 where 20 belongs.
+        // What separates the two is continuity: a show-wide list runs unbroken from one season into
+        // the next, while a page that counts each season from 1 restarts at 1.
+        val bySeason = dated.groupBy { seasonOf(it) }.toSortedMap()
+        val unbroken = bySeason.values.all { list ->
+            val numbers = list.mapNotNull { it.episode }.sorted()
+            numbers.isNotEmpty() && numbers.zipWithNext().all { (a, b) -> b == a + 1 }
+        } && bySeason.entries.toList().zipWithNext().all { (a, b) ->
+            val lastOfA = a.value.mapNotNull { it.episode }.maxOrNull()
+            val firstOfB = b.value.mapNotNull { it.episode }.minOrNull()
+            lastOfA != null && firstOfB != null && firstOfB == lastOfA + 1
+        }
+        if (unbroken) return episode
 
-        return this.episodes.maxOf { (_, episodes) ->
-            episodes.count { episodeData ->
+        return this.episodes.values.maxOfOrNull { list ->
+            list.count { episodeData ->
                 // Prioritize display season as actual season may be something random to fit multiple seasons into one.
-                val episodeSeason =
-                    displayMap[episodeData.season] ?: episodeData.season ?: Int.MIN_VALUE
-                // Count all episodes from season 1 to below the current season.
-                episodeSeason in 1..<season
+                seasonOf(episodeData) in 1..<season
             }
-        } + episode
+        }.let { earlier -> (earlier ?: 0) + episode }
     }
 }
 
@@ -2712,6 +2733,14 @@ constructor(
 
     override fun getTotalEpisodeIndex(episode: Int, season: Int): Int {
         val displayMap = this.seasonNames?.associate { it.season to it.displaySeason } ?: emptyMap()
+        // Same rule as the anime response above: a season numbered from 1 gets the earlier seasons
+        // added, a season numbered on from the one before it does not.
+        val firstOfThisSeason = episodes
+            .filter { episodeData ->
+                (displayMap[episodeData.season] ?: episodeData.season ?: Int.MIN_VALUE) == season
+            }
+            .minOfOrNull { it.episode ?: Int.MAX_VALUE }
+        if (firstOfThisSeason != null && firstOfThisSeason > 1) return episode
 
         return episodes.count { episodeData ->
             // Prioritize display season as actual season may be something random to fit multiple seasons into one.

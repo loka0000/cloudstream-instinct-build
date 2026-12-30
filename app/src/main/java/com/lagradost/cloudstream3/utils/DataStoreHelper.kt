@@ -32,6 +32,7 @@ import com.lagradost.cloudstream3.ui.result.EpisodeSortType
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.ui.result.VideoWatchState
 import com.lagradost.cloudstream3.utils.AppContextUtils.filterProviderByPreferredMedia
+import com.lagradost.cloudstream3.utils.AppContextUtils.watchedPercentage
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
 import com.lagradost.cloudstream3.utils.serializers.WriteOnlySerializer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty
+import com.lagradost.cloudstream3.utils.social.SocialDownloader
 
 const val VIDEO_POS_DUR = "video_pos_dur"
 const val VIDEO_WATCH_STATE = "video_watch_state"
@@ -61,6 +63,9 @@ const val RESULT_SEASON = "result_season"
 const val RESULT_DUB = "result_dub"
 const val KEY_RESULT_SORT = "result_sort"
 const val USER_PINNED_PROVIDERS = "user_pinned_providers" // Key for pinned user set
+
+/** Oldest orientation pins are dropped past this, so the list cannot grow without bound. */
+private const val MAX_ORIENTATION_PINS = 200
 
 class UserPreferenceDelegate<T : Any>(
     private val key: String,
@@ -148,6 +153,22 @@ object DataStoreHelper {
     var playBackSpeed: Float by UserPreferenceDelegate("playback_speed", 1.0f)
     var resizeMode: Int by UserPreferenceDelegate("resize_mode", 0)
 
+    /** Seconds the player's skip-intro button seeks to; one value for the whole app. */
+    var skipIntroSeconds: Int by UserPreferenceDelegate("player_skip_intro_seconds", 85)
+
+    // Blackout rectangle: where it is and how big it is, as fractions of the player view, so it
+    // lands in the same relative place after a rotation. The enabled flag only lives for one
+    // playback: it is cleared when the player closes or the episode changes.
+    var blackoutEnabled: Boolean by UserPreferenceDelegate("player_blackout_enabled", false)
+
+    // The cover is placed by its CENTRE, the way the other app places it: raising its height grows
+    // it both ways from the middle instead of pushing it off an edge. New keys, so a value saved
+    // as a top-left corner is not read as a centre.
+    var blackoutCenterX: Float by UserPreferenceDelegate("player_blackout_cx", 0.5f)
+    var blackoutCenterY: Float by UserPreferenceDelegate("player_blackout_cy", 0.72f)
+    var blackoutWidth: Float by UserPreferenceDelegate("player_blackout_width", 0.6f)
+    var blackoutHeight: Float by UserPreferenceDelegate("player_blackout_height", 0.12f)
+
     // Orientation pins set from the player's rotate button long-press.
     // Stored as "key=orientation" entries; a key may itself contain '=', so the split is on the last one.
     private var seriesOrientationPins: List<String> by UserPreferenceDelegate(
@@ -157,34 +178,76 @@ object DataStoreHelper {
         "player_episode_orientation_pin", List(0) { "" }
     )
 
-    private fun orientationPinOf(pins: List<String>, key: String): Int? {
-        val entry = pins.firstOrNull {
-            it.lastIndexOf('=') > 0 && it.substring(0, it.lastIndexOf('=')) == key
-        } ?: return null
-        return entry.substringAfterLast('=').toIntOrNull()
+    // Display-mode pins from the resize button long-press. Same shape as the orientation pins,
+    // deliberately a separate pair of lists so the two features never share state.
+    private var seriesResizePins: List<String> by UserPreferenceDelegate(
+        "player_series_resize_pin", List(0) { "" }
+    )
+    private var episodeResizePins: List<String> by UserPreferenceDelegate(
+        "player_episode_resize_pin", List(0) { "" }
+    )
+
+    private fun parsePins(pins: List<String>): Map<String, Int> {
+        val parsed = HashMap<String, Int>()
+        pins.forEach { entry ->
+            val split = entry.lastIndexOf('=')
+            if (split <= 0) return@forEach
+            val value = entry.substring(split + 1).toIntOrNull() ?: return@forEach
+            parsed[entry.substring(0, split)] = value
+        }
+        return parsed
     }
 
-    private fun setOrientationPin(key: String, orientation: Int?, episode: Boolean) {
-        val current = if (episode) episodeOrientationPins else seriesOrientationPins
+    private fun writePin(current: List<String>, key: String, value: Int?): List<String> {
         val updated = current.filterNot {
             it.lastIndexOf('=') > 0 && it.substring(0, it.lastIndexOf('=')) == key
         }.filter { it.isNotBlank() }.toMutableList()
-        if (orientation != null) updated.add("$key=$orientation")
-        val result = updated.ifEmpty { List(0) { "" } }
-        if (episode) episodeOrientationPins = result else seriesOrientationPins = result
+        if (value != null) updated.add("$key=$value")
+        val capped = if (updated.size > MAX_ORIENTATION_PINS)
+            updated.subList(updated.size - MAX_ORIENTATION_PINS, updated.size).toList()
+        else updated
+        return capped.ifEmpty { List(0) { "" } }
+    }
+
+    private fun setOrientationPin(key: String, orientation: Int?, episode: Boolean) {
+        if (episode) {
+            episodeOrientationPins = writePin(episodeOrientationPins, key, orientation)
+        } else {
+            seriesOrientationPins = writePin(seriesOrientationPins, key, orientation)
+        }
     }
 
     fun getSeriesOrientationPin(seriesKey: String): Int? =
-        orientationPinOf(seriesOrientationPins, seriesKey)
+        parsePins(seriesOrientationPins)[seriesKey]
 
     fun getEpisodeOrientationPin(episodeKey: String): Int? =
-        orientationPinOf(episodeOrientationPins, episodeKey)
+        parsePins(episodeOrientationPins)[episodeKey]
+
+    private fun setResizePin(key: String, resize: Int?, episode: Boolean) {
+        if (episode) {
+            episodeResizePins = writePin(episodeResizePins, key, resize)
+        } else {
+            seriesResizePins = writePin(seriesResizePins, key, resize)
+        }
+    }
+
+    fun getSeriesResizePin(seriesKey: String): Int? =
+        parsePins(seriesResizePins)[seriesKey]
+
+    fun getEpisodeResizePin(episodeKey: String): Int? =
+        parsePins(episodeResizePins)[episodeKey]
 
     fun setSeriesOrientationPin(seriesKey: String, orientation: Int?) =
         setOrientationPin(seriesKey, orientation, false)
 
     fun setEpisodeOrientationPin(episodeKey: String, orientation: Int?) =
         setOrientationPin(episodeKey, orientation, true)
+
+    fun setSeriesResizePin(seriesKey: String, resize: Int?) =
+        setResizePin(seriesKey, resize, false)
+
+    fun setEpisodeResizePin(episodeKey: String, resize: Int?) =
+        setResizePin(episodeKey, resize, true)
 
     var librarySortingMode: Int by UserPreferenceDelegate(
         "library_sorting_mode",
@@ -748,20 +811,16 @@ object DataStoreHelper {
      * Sets the position, duration, and resume data of an episode/movie,
      * If nextEpisode is not specified it will not be able to set the next episode as resumable if progress > NEXT_WATCH_EPISODE_PERCENTAGE
      */
-    fun setViewPosAndResume(id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?) {
+    fun setViewPosAndResume(
+        id: Int?, position: Long, duration: Long, currentEpisode: Any?, nextEpisode: Any?,
+        playbackConfirmedWatched: Boolean? = null,
+    ) {
+        if (duration <= 0) return
         setViewPos(id, position, duration)
-        if (id != null) {
-            when (val meta = currentEpisode) {
-                is ResultEpisode -> {
-                    if (meta.videoWatchState == VideoWatchState.Watched) {
-                        setVideoWatchState(id, VideoWatchState.None)
-                    }
-                }
-            }
-        }
 
         val percentage = position * 100L / duration
-        val nextEp = percentage >= NEXT_WATCH_EPISODE_PERCENTAGE
+        val watchedAt = context?.watchedPercentage() ?: NEXT_WATCH_EPISODE_PERCENTAGE
+        val nextEp = playbackConfirmedWatched ?: (percentage >= watchedAt)
         val resumeMeta = if (nextEp) nextEpisode else currentEpisode
         if (resumeMeta == null && nextEp) {
             // remove last watched as it is the last episode and you have watched too much
@@ -810,13 +869,17 @@ object DataStoreHelper {
         return getKey<VideoWatchState>("$currentAccount/$VIDEO_WATCH_STATE", id.toString(), null)
     }
 
-    fun setVideoWatchState(id: Int?, watchState: VideoWatchState) {
+    fun setVideoWatchState(id: Int?, watchState: VideoWatchState, deleteSocialFile: Boolean = true) {
         if (id == null) return
         // None == No key
         if (watchState == VideoWatchState.None) {
             removeKey("$currentAccount/$VIDEO_WATCH_STATE", id.toString())
         } else {
             setKey("$currentAccount/$VIDEO_WATCH_STATE", id.toString(), watchState)
+            // Item 19: a video downloaded from a social link deletes itself once it is watched.
+            if (watchState == VideoWatchState.Watched && deleteSocialFile) {
+                SocialDownloader.deleteWatched(context, id)
+            }
         }
     }
 

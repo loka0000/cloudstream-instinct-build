@@ -588,8 +588,13 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
         }
         val (translationX, translationY, scale) = matrixToTranslationAndScale(newMatrix)
 
-        if (exoView.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+        // Zooming in needs the cropped surface; a matrix that is not actually zoomed in does not.
+        // It used to switch on every application, so zooming back out left the picture cropped -
+        // the shape he chose was replaced by the shape a finished pinch left behind.
+        if (scale > 1.001f && exoView.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
             exoView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else if (scale <= 1.001f && exoView.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+            playerView.reapplyResizeMode()
         }
 
         val videoView = exoView.videoSurfaceView ?: return

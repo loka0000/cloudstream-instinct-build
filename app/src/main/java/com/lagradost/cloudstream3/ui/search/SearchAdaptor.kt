@@ -48,6 +48,9 @@ class SearchAdapter(
 
     var hasNext: Boolean = false
 
+    /** These are posters, so a stats scan rebinds them. The base class owns the listener. */
+    override val showsPosterStats: Boolean get() = true
+
     private val coverRatio = if(isHorizontal) 1.8 else 0.68
 
     private val coverHeight: Int get() = (resView.itemWidth / coverRatio).roundToInt()

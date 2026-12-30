@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bell is the one control on this screen that has to be findable without being selected,
+     and it is drawn straight onto the hero's artwork. A 20% white pill disappeared on a bright
+     poster and on the loading placeholder, so this is the same treatment the hero's own title and
+     plot get (a #B0000000 shadow, fragment_home_head_tv.xml:95-98) done for a shape: a dark scrim
+     behind the glyph, so the white icon has something to sit on whatever is behind it.
+     Focused stays the solid white pill the rest of the bar uses; the glyph turns black then
+     through player_on_button_tv_attr. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/white" />
+            <corners android:radius="@dimen/rounded_image_radius" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#B0000000" />
+            <corners android:radius="@dimen/rounded_image_radius" />
+        </shape>
+    </item>
+</selector>

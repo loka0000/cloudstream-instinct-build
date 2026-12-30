@@ -44,7 +44,7 @@
                 android:foreground="@drawable/outline_drawable"
                 android:nextFocusLeft="@id/home_preview_hidden_prev_focus"
                 android:nextFocusRight="@id/home_preview_hidden_next_focus"
-                android:nextFocusUp="@id/home_change_api"
+                android:nextFocusUp="@id/home_alerts"
                 android:nextFocusDown="@id/home_watch_child_recyclerview"
 
                 app:cardCornerRadius="@dimen/rounded_image_radius">
@@ -180,6 +180,26 @@
                 android:tag="@string/tv_no_focus_tag" />
 
         </LinearLayout>
+
+        <!-- N4: the television home had no bell at all, so the new-episode page could not be
+             reached there. It sits over the hero's top-right corner. -->
+        <ImageView
+            android:id="@+id/home_alerts"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:layout_gravity="top|end"
+            android:layout_margin="10dp"
+            android:background="@drawable/alerts_button_tv_attr"
+            android:contentDescription="@string/alerts_button"
+            android:focusable="true"
+            android:nextFocusDown="@id/home_preview_info_btt"
+            android:nextFocusLeft="@id/home_preview_hidden_prev_focus"
+            android:nextFocusRight="@id/home_preview_hidden_next_focus"
+            android:nextFocusUp="@id/home_change_api"
+            android:padding="12dp"
+            android:src="@drawable/ic_baseline_notifications_active_24"
+            android:visibility="gone"
+            app:tint="@color/player_on_button_tv_attr" />
 
         <!--
         <LinearLayout

@@ -25,6 +25,7 @@ import androidx.media3.extractor.text.webvtt.WebvttParser
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
+import com.lagradost.cloudstream3.ui.player.translation.MachineSubtitleTranslator
 import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import org.mozilla.universalchardet.UniversalDetector
@@ -64,6 +65,12 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
 
         /** Subtitle offset in milliseconds */
         var subtitleOffset: Long = 0
+
+        /**
+         * Where parsed cue texts go for machine translation, when the feature is on. Set by the
+         * player, cleared with it, so a finished player never keeps a reference here.
+         */
+        @Volatile var machineSink: MachineSubtitleTranslator? = null
         private const val UTF_8 = "UTF-8"
         private const val TAG = "CustomDecoder"
         private var overrideEncoding: String? = null
@@ -303,6 +310,9 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                     newCue.durationUs / 1000,
                     newCue.cues.map { it.text.toString() })
             )
+
+            // Hand the text over as it is parsed, which is where the translation gets its lead.
+            machineSink?.noteCues(newCue.cues.mapNotNull { it.text?.toString() })
 
             // offset timing for the final
             val updatedCues =

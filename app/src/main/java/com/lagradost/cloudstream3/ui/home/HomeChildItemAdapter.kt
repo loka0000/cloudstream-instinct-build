@@ -144,6 +144,9 @@ open class HomeChildItemAdapter(
         updateCachedPosterSize()
     }
 
+    /** These are posters, so a stats scan rebinds them. The base class owns the listener. */
+    override val showsPosterStats: Boolean get() = true
+
     protected var setWidth = 0
     protected var setHeight = 0
 

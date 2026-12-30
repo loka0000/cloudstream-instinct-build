@@ -158,8 +158,9 @@ class ProviderPreferences(preferences: PreferenceStore) {
 class PlayerPreferences(preferences: PreferenceStore) {
     val episodeSync = preferences.getBoolean("episode_sync_enabled_key", true)
     val defaultPlayer = preferences.getString("player_default_key", "")
-    val limitPlayerTitle = preferences.getInt("prefer_limit_title_key", 0)
-    val hidePlayerControlNames = preferences.getBoolean("hide_player_control_names_key", false)
+    // One key for the limit-title setting, the one every reader resolves through
+    // R.string.prefer_title_limit_key. The value is an index into limit_title_pref_values.
+    val limitPlayerTitle = preferences.getInt("prefer_title_limit", 0)
     val showName = preferences.getBoolean("show_name", true)
     val showResolution = preferences.getBoolean("show_resolution", true)
     val showMediaInfo = preferences.getBoolean("show_media_info", false)
@@ -175,7 +176,7 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val rotateButtonEnabled = preferences.getBoolean("rotate_video_key", false)
     val previewBarEnabled = preferences.getBoolean("preview_seekbar_key", true)
     val softwareDecoding = preferences.getInt("software_decoding_key2", -1)
-    val extraBrightnessEnabled = preferences.getBoolean("extra_brightness_key", false)
+    val extraBrightnessEnabled = preferences.getBoolean("extra_brightness_enabled", false)
     val swipeHorizontalEnabled = preferences.getBoolean("swipe_enabled_key", true)
     val swipeVerticalEnabled = preferences.getBoolean("swipe_vertical_enabled_key", true)
     val doubleTapToSeekEnabled = preferences.getBoolean("double_tap_enabled_key", false)
@@ -186,6 +187,14 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val bufferTimeSec = preferences.getInt("video_buffer_length_key", 0)
     val tvSeekOnTime = preferences.getInt("android_tv_interface_on_seek_key", 10)
     val tvSeekOffTime = preferences.getInt("android_tv_interface_off_seek_key", 10)
+
+    // N1: three settings that only lived in settings_player.xml, which nothing reads any more.
+    // The readers ask for getString(R.string.<name>_key), which is the resource VALUE, not the
+    // resource name, so the keys here are those values.
+    val machineTranslateEnabled = preferences.getBoolean("machine_translate_enabled", false)
+    val watchedThreshold = preferences.getInt("watched_threshold_percentage", 90)
+    val autoDeleteWatchedDownload =
+        preferences.getBoolean("auto_delete_watched_download", true)
 }
 
 class GeneralPreferences(preferences: PreferenceStore) {
@@ -193,7 +202,7 @@ class GeneralPreferences(preferences: PreferenceStore) {
     val bananas = preferences.getInt("benene_count", 0)
     val parallelDownloads = preferences.getInt("download_parallel_key", 3)
     val concurrentConnections = preferences.getInt("download_concurrent_key", 3)
-    val batterOptimization = preferences.getBoolean("battery_optimisation_key", false)
+    val batterOptimization = preferences.getBoolean("battery_optimisation", false)
 
     /** Please note that it used R.array.dns_pref before, this was a bug and caused this setting to be language sensitive **/
     val dns = preferences.getInt("dns_key", 0)

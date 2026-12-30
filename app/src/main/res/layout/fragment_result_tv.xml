@@ -193,6 +193,20 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
                     android:textStyle="bold"
                     tools:text="The Perfect Run The Perfect Run" />
 
+                <!-- Says out loud when the page came from disk, so an old episode list is never
+                     passed off as a fresh one. -->
+                <TextView
+                    android:id="@+id/result_offline_notice"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/result_offline_cached"
+                    android:textColor="?attr/textColor"
+                    android:textSize="12sp"
+                    android:alpha="0.8"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
                 <TextView
                     android:id="@+id/result_episodes_text"
                     android:layout_width="wrap_content"

@@ -21,6 +21,8 @@ import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.UIHelper.getSpanCount
+import com.lagradost.cloudstream3.utils.UIHelper.librarySpanCount
+import com.lagradost.cloudstream3.utils.UIHelper.isLibraryList
 
 class ViewpagerAdapterViewHolderState(val binding: LibraryViewpagerPageBinding) :
     ViewHolderState<Bundle>(binding) {
@@ -76,7 +78,14 @@ class ViewpagerAdapter(
 
         binding.pageRecyclerview.tag = position
         binding.pageRecyclerview.apply {
-            spanCount = binding.root.context.getSpanCount()
+            spanCount = binding.root.context.librarySpanCount()
+            // A row-shape change needs a new adapter: holders are built once, so an adapter made
+            // for poster cards would keep drawing poster cards after the sheet switched to list.
+            val wantedListMode = binding.root.context.isLibraryList()
+            val currentPageAdapter = adapter as? PageAdapter
+            if (currentPageAdapter != null && currentPageAdapter.listMode != wantedListMode) {
+                adapter = null
+            }
             if (adapter == null) { //  || rebind
                 // Only add the items after it has been attached since the items rely on ItemWidth
                 // Which is only determined after the recyclerview is attached.

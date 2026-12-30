@@ -51,9 +51,11 @@ import com.lagradost.cloudstream3.utils.AppContextUtils.html
 import com.lagradost.cloudstream3.utils.AppContextUtils.isRtl
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
 import com.lagradost.cloudstream3.utils.AppContextUtils.updateHasTrailers
+import com.lagradost.cloudstream3.utils.AppContextUtils.watchedPercentage
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.attachBackPressedCallback
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPressedCallback
 import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
+import com.lagradost.cloudstream3.utils.SeriesStats
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialogInstant
 import com.lagradost.cloudstream3.utils.UIHelper.dismissSafe
@@ -72,6 +74,17 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
 ) {
 
     private lateinit var viewModel: ResultViewModel2
+
+    /**
+     * The episodes this layout draws: the same predicate the phone layout and the cast sheet use,
+     * so the switch cannot mean one thing on the television and another on the phone.
+     */
+    private fun shownEpisodes(all: List<ResultEpisode>): List<ResultEpisode> {
+        val onNow = viewModel.episodeOnNowId()
+        return all.filter {
+            CastEpisodeSheetViews.visible(it, onNow, EpisodeViewOptions.hideWatched, all.size)
+        }
+    }
 
     override fun onDestroyView() {
         updateUIEvent -= ::updateUI
@@ -811,7 +824,7 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                 //    resultEpisodeLoading.isVisible = episodes is Resource.Loading
                 if (episodes is Resource.Success) {
                     val lastWatchedIndex = episodes.value.indexOfLast { ep ->
-                        ep.getWatchProgress() >= NEXT_WATCH_EPISODE_PERCENTAGE.toFloat() / 100.0f || ep.videoWatchState == VideoWatchState.Watched
+                        ep.getWatchProgress() >= (context?.watchedPercentage() ?: NEXT_WATCH_EPISODE_PERCENTAGE).toFloat() / 100.0f || ep.videoWatchState == VideoWatchState.Watched
                     }
 
                     val firstUnwatched =
@@ -852,7 +865,38 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                     }
 
 
-                    (resultEpisodes.adapter as? EpisodeAdapter)?.submitList(episodes.value)
+                    // The poster's episode count is recorded here too, not only on the phone
+                    // layout: a series first opened on the television had no entry at all, so its
+                    // poster showed no number anywhere.
+                    if (viewModel.servedFromCache.value != true) {
+                        // The show's own pair, not the season on screen, both numbers together.
+                        val counts = viewModel.seriesEpisodeCounts()
+                        SeriesStats.recordEpisodes(
+                            episodes.value.firstOrNull()?.parentId,
+                            counts.first.takeIf { it > 0 } ?: episodes.value.size,
+                            if (counts.first > 0) counts.second
+                            else episodes.value.count { it.videoWatchState == VideoWatchState.Watched }
+                        )
+                    }
+
+                    // The list's own switch, applied on this layout too: it used to remove the
+                    // watched rows on the phone layout only, so the same setting did nothing here.
+                    (resultEpisodes.adapter as? EpisodeAdapter)?.submitList(
+                        shownEpisodes(episodes.value)
+                    )
+                }
+            }
+        }
+
+        // The list's switches, changed from the cast sheet or from the phone layout, redraw this
+        // list as well, so the two views of one setting cannot disagree.
+        observeNullable(viewModel.episodeOptionsChanged) {
+            val current = viewModel.episodes.value
+            if (current is Resource.Success) {
+                binding?.apply {
+                    (resultEpisodes.adapter as? EpisodeAdapter)?.submitList(
+                        shownEpisodes(current.value)
+                    )
                 }
             }
         }
@@ -860,6 +904,9 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
         observeNullable(viewModel.page) { data ->
             if (data == null) return@observeNullable
             binding.apply {
+                // The saved-page line belongs to the page, on every page: a page served from disk
+                // says so, a fresh one never does.
+                resultOfflineNotice.isVisible = viewModel.servedFromCache.value == true
                 when (data) {
                     is Resource.Success -> {
                         val d = data.value
@@ -923,7 +970,10 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                         comingSoon = d.comingSoon
                         resultTvComingSoon.isVisible = d.comingSoon
 
-                        populateChips(resultTag, d.tags)
+                        // The genre chips are gone from this page too: "genre tags stay gone" has
+                        // no exception for a layout, and the phone page has hidden its holder since
+                        // the same round. Populating them here was the TV page's own copy of them.
+                        resultTag.isGone = true
                         val prefs =
                             androidx.preference.PreferenceManager.getDefaultSharedPreferences(root.context)
                         val showCast = prefs.getBoolean(

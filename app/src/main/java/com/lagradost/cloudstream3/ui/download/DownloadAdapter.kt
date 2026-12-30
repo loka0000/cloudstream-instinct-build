@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.viewbinding.ViewBinding
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.DownloadChildEpisodeBinding
+import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.databinding.DownloadHeaderEpisodeBinding
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.NoStateAdapter
@@ -110,12 +111,29 @@ class DownloadAdapter(
                     }
                 } else {
                     setOnClickListener {
-                        onHeaderClickEvent.invoke(
-                            DownloadHeaderClickEvent(
-                                DOWNLOAD_ACTION_LOAD_RESULT,
-                                data
+                        // K2: a social card has no provider page behind it - "social" is not a
+                        // site - so its poster plays the file the row plays, offline included.
+                        val socialChild =
+                            if (com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(data.apiName))
+                                card.child else null
+                        if (socialChild != null) {
+                            onItemClickEvent.invoke(
+                                DownloadClickEvent(DOWNLOAD_ACTION_PLAY_FILE, socialChild)
                             )
-                        )
+                        } else {
+                            onHeaderClickEvent.invoke(
+                                DownloadHeaderClickEvent(
+                                    // A social folder's poster opens the folder, the same as its
+                                    // row does: with one row per quality, playing "the" file from
+                                    // the poster silently picked one of them.
+                                    if (com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(
+                                            data.apiName
+                                        ) && data.type.isEpisodeBased()
+                                    ) DOWNLOAD_ACTION_GO_TO_CHILD else DOWNLOAD_ACTION_LOAD_RESULT,
+                                    data
+                                )
+                            )
+                        }
                     }
                 }
 
@@ -148,10 +166,13 @@ class DownloadAdapter(
         card: VisualDownloadCached.Header,
         formattedSize: String
     ) {
-        card.child ?: return
+        val child = card.child ?: return
         downloadHeaderGotoChild.isVisible = false
 
-        val posDur = getViewPos(card.data.id)
+        // The progress belongs to the episode that plays, not to the card: a social header's id is
+        // the card, while playback saves under the child's own id, so the bar and the watched tick
+        // could never appear on a social card.
+        val posDur = getViewPos(child.id)
         watchProgressContainer.isVisible = true
         downloadHeaderEpisodeProgress.apply {
             isVisible = posDur != null
@@ -316,7 +337,10 @@ class DownloadAdapter(
             downloadButton.isVisible = !isMultiDeleteState
 
             downloadChildEpisodeText.apply {
-                text = context.getNameFull(data.name, data.episode, data.season)
+                // Two files of one link differ only by their quality, so the row says which one it
+                // is: the file name alone reads "Title" and "Title (2)".
+                text = context.getNameFull(data.name, data.episode, data.season) +
+                        (data.quality?.let { " · $it" } ?: "")
                 isSelected = true // Needed for text repeating
             }
 

@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.ui.search
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.view.isGone
+import androidx.core.view.isVisible
 import com.lagradost.cloudstream3.databinding.SearchSuggestionFooterBinding
 import com.lagradost.cloudstream3.databinding.SearchSuggestionItemBinding
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
@@ -22,14 +23,32 @@ data class SearchSuggestionCallback(
 )
 
 class SearchSuggestionAdapter(
+    /** What is in the search box right now, used to tell whether a suggestion can be used. */
+    private val typedQuery: () -> String = { "" },
     private val clickCallback: (SearchSuggestionCallback) -> Unit,
 ) : NoStateAdapter<String>(diffCallback = BaseDiffCallback(itemSame = { a, b -> a == b })) {
-    
+
+    /**
+     * A line above the footer's clear button, for a source the app could not ask at all: the list
+     * is empty because TMDB refused the app, not because it had nothing to suggest.
+     */
+    var notice: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (itemCount > 0) notifyItemChanged(itemCount - 1)
+        }
+
     // Add footer for all layouts
     override val footers = 1
     
     override fun submitList(list: Collection<String>?, commitCallback: Runnable?) {
-        super.submitList(list, commitCallback)
+        // A suggestion written in another script than what he typed cannot be used: searching it
+        // would replace an Arabic query with an English title and send the Arabic sites looking for
+        // a name that is not there, and filling the box with it is refused for the same reason. It
+        // used to be drawn dimmed and dead, which is a row he will tap, so it is not shown at all.
+        val typed = typedQuery()
+        super.submitList(list?.filter { SearchSuggestionApi.isSameScript(typed, it) }, commitCallback)
         // Notify footer to rebind when list changes to update visibility
         if (footers > 0) {
             notifyItemChanged(itemCount - 1)
@@ -55,8 +74,9 @@ class SearchSuggestionAdapter(
             suggestionItem.setOnClickListener {
                 clickCallback.invoke(SearchSuggestionCallback(item, SEARCH_SUGGESTION_CLICK))
             }
-            
-            // Click on the arrow to fill the search box without searching
+
+            // Click on the arrow to fill the search box without searching.
+            suggestionFill.isVisible = true
             suggestionFill.setOnClickListener {
                 clickCallback.invoke(SearchSuggestionCallback(item, SEARCH_SUGGESTION_FILL))
             }
@@ -71,6 +91,8 @@ class SearchSuggestionAdapter(
     
     override fun onBindFooter(holder: ViewHolderState<Any>) {
         val binding = holder.view as? SearchSuggestionFooterBinding ?: return
+        binding.suggestionNotice.text = notice.orEmpty()
+        binding.suggestionNotice.isVisible = notice != null
         binding.clearSuggestionsButton.apply {
             isGone = immutableCurrentList.isEmpty()
             if (isLayout(TV or EMULATOR)) {

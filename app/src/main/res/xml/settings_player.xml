@@ -28,18 +28,13 @@
     <PreferenceCategory android:title="@string/pref_category_player_layout">
         <Preference
             android:icon="@drawable/ic_baseline_text_format_24"
-            android:key="@string/prefer_limit_title_key"
+            android:key="@string/prefer_title_limit_key"
             android:title="@string/limit_title" />
 
         <Preference
             android:icon="@drawable/ic_baseline_text_format_24"
             android:key="@string/prefer_limit_show_player_info"
             android:title="@string/limit_title_rez" />
-        <SwitchPreference
-            android:defaultValue="false"
-            android:icon="@drawable/ic_baseline_text_format_24"
-            android:key="@string/hide_player_control_names_key"
-            android:title="@string/hide_player_control_names" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_category_subtitles">
@@ -53,6 +48,12 @@
             android:key="@string/subtitle_settings_chromecast_key"
             android:title="@string/chromecast_subtitles_settings"
             app:summary="@string/chromecast_subtitles_settings_des" />
+        <SwitchPreference
+            android:defaultValue="false"
+            android:icon="@drawable/ic_baseline_language_24"
+            app:key="@string/machine_translate_enabled_key"
+            android:summary="@string/machine_translate_settings_des"
+            android:title="@string/machine_translate_settings" />
     </PreferenceCategory>
 
 
@@ -227,5 +228,25 @@
             app:min="5"
             app:seekBarIncrement="5"
             app:showSeekBarValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_category_watched">
+        <SeekBarPreference
+            android:max="100"
+            android:summary="@string/watched_threshold_settings_des"
+            android:title="@string/watched_threshold_settings"
+            app:adjustable="true"
+            app:defaultValue="90"
+            app:icon="@drawable/ic_baseline_check_24"
+            app:key="@string/watched_threshold_key"
+            app:min="10"
+            app:seekBarIncrement="5"
+            app:showSeekBarValue="true" />
+        <SwitchPreference
+            android:icon="@drawable/ic_baseline_delete_outline_24"
+            android:summary="@string/auto_delete_watched_download_des"
+            android:title="@string/auto_delete_watched_download"
+            app:defaultValue="true"
+            app:key="@string/auto_delete_watched_download_key" />
     </PreferenceCategory>
 </PreferenceScreen>

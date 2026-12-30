@@ -341,7 +341,20 @@ class DownloadViewModel : ViewModel() {
 
             val isSelected = selectedItemIds.value?.contains(it.id) ?: false
             val movieEpisode =
-                if (it.type.isEpisodeBased()) null else context.getKey<DownloadObjects.DownloadEpisodeCached>(
+                if (it.type.isEpisodeBased()) null
+                else if (com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(it.apiName)) {
+                    // A social child is keyed by its own id under the header's, and the first one
+                    // may already be gone; the card must still find the file he can play.
+                    //
+                    // A header written before the social folder became episode-based: it can only
+                    // play one file, because GO_TO_CHILD does nothing for a Movie-type header. New
+                    // downloads register as episode-based, so their card opens a child screen with
+                    // one row per quality; this branch is only for what is already on disk.
+                    val children = com.lagradost.cloudstream3.utils.social.SocialDownloader
+                        .childrenForHeader(context, it.id)
+                    children.firstOrNull { child -> getDownloadFileInfo(context, child.id) != null }
+                        ?: children.firstOrNull()
+                } else context.getKey<DownloadObjects.DownloadEpisodeCached>(
                     DOWNLOAD_EPISODE_CACHE,
                     getFolderName(it.id.toString(), it.id.toString())
                 )
@@ -481,6 +494,19 @@ class DownloadViewModel : ViewModel() {
                             ).lowercase()
                         })"
                         seriesNames.add(episodeInfo)
+                    } else if (com.lagradost.cloudstream3.utils.social.SocialDownloader.isSocial(item.data.apiName)) {
+                        // A social child has its own id under the header's, so deleting the header
+                        // id found no file and removed nothing at all.
+                        val children = com.lagradost.cloudstream3.utils.social.SocialDownloader
+                            .childrenForHeader(context, item.data.id)
+                        if (children.isEmpty()) {
+                            ids.add(item.data.id)
+                        } else {
+                            ids.addAll(children.map { it.id })
+                        }
+                        // The header goes with its last file.
+                        parentIds.add(item.data.id)
+                        names.add(item.data.name)
                     } else {
                         ids.add(item.data.id)
                         names.add(item.data.name)

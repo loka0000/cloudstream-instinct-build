@@ -23,6 +23,8 @@ import androidx.core.view.isGone
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -77,6 +79,7 @@ import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.attachBackPressedCallback
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPressedCallback
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.Coroutines.main
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.EmptyEvent
 import com.lagradost.cloudstream3.utils.SubtitleHelper.getFlagFromIso
@@ -139,6 +142,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             deleteCallback: (() -> Unit)? = null,
             expandCallback: (suspend (String) -> HomeViewModel.ExpandableHomepageList?)? = null,
             dismissCallback: (() -> Unit),
+            pageFailed: LiveData<String?>? = null,
         ): BottomSheetDialog {
             val context = this
             val bottomSheetDialogBuilder = BottomSheetDialog(context)
@@ -229,10 +233,47 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     hasNext = expand.hasNext
                 }
 
+            // One place asks for the next page, so the scroll listener and the line that says a page
+            // failed cannot disagree about it. Paging used to run with nothing on screen at all.
+            val requestNextPage: () -> Unit = {
+                expandCallback?.let { callback ->
+                    this@loadHomepageList.ioSafe {
+                        main { binding.homeExpandedPaging.isVisible = true }
+                        val next = callback.invoke(item.name)
+                        main {
+                            binding.homeExpandedPaging.isVisible = false
+                            if (next == null) {
+                                binding.homeExpandedPageFailed.isVisible = true
+                            } else {
+                                binding.homeExpandedPageFailed.isVisible = false
+                                (binding.homeExpandedRecycler.adapter as? SearchAdapter)?.apply {
+                                    hasNext = next.hasNext
+                                    submitList(next.list.list)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // A failed page hands back a list with no next page, so the callback cannot tell it
+            // apart from the end of the row: the view model says which row failed instead, and the
+            // line says so where he is looking rather than letting the row end in silence.
+            val failedLive = pageFailed
+            val pageFailedObserver = failedLive?.let { live ->
+                Observer<String?> { failed ->
+                    binding.homeExpandedPageFailed.isVisible = failed == item.name
+                }
+            }
+            pageFailedObserver?.let { observer -> failedLive?.observeForever(observer) }
+            binding.homeExpandedPageFailed.setOnClickListener {
+                binding.homeExpandedPageFailed.isVisible = false
+                requestNextPage()
+            }
+
             binding.homeExpandedRecycler.addOnScrollListener(object :
                 RecyclerView.OnScrollListener() {
                 var expandCount = 0
-                val name = expand.list.name
 
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     super.onScrollStateChanged(recyclerView, newState)
@@ -245,14 +286,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     //!recyclerView.canScrollVertically(1)
                     if (!recyclerView.isRecyclerScrollable() && currentHasNext && expandCount != count) {
                         expandCount = count
-                        ioSafe {
-                            expandCallback?.invoke(name)?.let { newExpand ->
-                                (recyclerView.adapter as? SearchAdapter?)?.apply {
-                                    hasNext = newExpand.hasNext
-                                    submitList(newExpand.list.list)
-                                }
-                            }
-                        }
+                        requestNextPage()
                     }
                 }
             })
@@ -270,6 +304,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             bottomSheetDialogBuilder.setOnDismissListener {
                 dismissCallback.invoke()
                 configEvent -= spanListener
+                pageFailedObserver?.let { observer -> failedLive?.removeObserver(observer) }
             }
 
             //(recycle.adapter as SearchAdapter).notifyDataSetChanged()
@@ -415,12 +450,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     dialog.dismissSafe()
                 }
 
-                binding.applyBtt.setOnClickListener {
-                    if (currentApiName != selectedApiName) {
-                        currentApiName?.let(callback)
-                    }
-                    dialog.dismissSafe()
-                }
+                // A row tap already applies and closes the sheet, so this button could never do
+                // anything: it is not shown rather than being a second, dead way to confirm.
+                binding.applyBtt.visibility = View.GONE
 
                 var pinnedphashset = DataStoreHelper.pinnedProviders.toHashSet()
 
@@ -679,6 +711,31 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             handleTvBackPress(this)
         }
         binding.apply {
+            // The display sheet, the same one the library opens: on the home preview it carries the
+            // display tab only, since the library's sorts mean nothing here. Changing the columns
+            // or the list mode rebuilds the page so the posters change at once.
+            homeDisplay.isVisible = com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                com.lagradost.cloudstream3.utils.FeatureFlags.LIBRARY_DISPLAY_SHEET
+            )
+            homeDisplay.setOnClickListener {
+                val sheet = com.lagradost.cloudstream3.ui.library.LibraryDisplaySheet().apply {
+                    sortingMethods = emptyList()
+                    currentSortName = null
+                    // No library bar here, so the three switches that drive it are not offered.
+                    hostHasLibraryBar = false
+                    // Stepping the columns must not rebuild the page under the open sheet - that
+                    // closed it after one press. The rebuild happens once, when the sheet closes.
+                    onColumnsChanged = {}
+                    // onDismiss also runs when the view is destroyed, so a rotation with the sheet
+                    // open must not ask the activity to relaunch while it is being destroyed.
+                    onSheetClosed = {
+                        if (isAdded && activity?.isChangingConfigurations != true) {
+                            activity?.recreate()
+                        }
+                    }
+                }
+                sheet.show(parentFragmentManager, "home_display")
+            }
             //homeChangeApiLoading.setOnClickListener(apiChangeClickListener)
             //homeChangeApiLoading.setOnClickListener(apiChangeClickListener)
             homeApiFab.setOnClickListener(apiChangeClickListener)
@@ -820,6 +877,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             binding.homeRandomButtonTv.visibility = View.GONE
         }
 
+        updateTvApiBarFocus()
+
         observe(homeViewModel.apiName) { apiName ->
             currentApiName = apiName
             val displayApiName = context?.getDisplayName(apiName) ?: apiName
@@ -829,6 +888,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 homePreviewReloadProvider.isGone = (apiName == noneApi.name)
                 homePreviewSearchButton.isGone = (apiName == noneApi.name)
             }
+            updateTvApiBarFocus()
         }
 
         observe(homeViewModel.page) { data ->
@@ -878,7 +938,16 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     //Open browser directly, without a menu.
                     is Resource.Failure -> {
                         homeLoadingShimmer.stopShimmer()
-                        homeReloadConnectionerror.setOnClickListener(apiChangeClickListener)
+                        // The error state's Reload retries this provider; it used to open the
+                        // provider picker, which is not what the button says.
+                        homeReloadConnectionerror.setOnClickListener {
+                            homeViewModel.loadAndCancel(
+                                homeViewModel.apiName.value ?: currentApiName ?: noneApi.name,
+                                forceReload = true,
+                                fromUI = true
+                            )
+                            showToast(R.string.action_reload, Toast.LENGTH_SHORT)
+                        }
                         homeReloadConnectionOpenInBrowser.setOnClickListener {
                             val currentApi = currentApiName?.let { getApiFromNameNull(it) }
                                 ?: homeViewModel.apiName.value?.let { getApiFromNameNull(it) }
@@ -890,7 +959,12 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
                         homeLoading.isVisible = false
                         homeLoadingError.isVisible = true
-                        homeMasterRecycler.isInvisible = true
+                        // The header is row 0 of this list, and the bell and the search field live
+                        // in it: hiding the list took them off the screen in exactly the state
+                        // they are needed in. The list stays, the empty submission below leaves
+                        // the header as its only row, and the list is drawn above the error block
+                        // so the bar is on screen and the error sits under it.
+                        homeMasterRecycler.isVisible = true
 
                         // Based on https://github.com/recloudstream/cloudstream/pull/1438
                         val hasNoNetworkConnection = context?.isNetworkAvailable() == false
@@ -923,7 +997,10 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                         homeLoadingShimmer.startShimmer()
                         homeLoading.isVisible = true
                         homeLoadingError.isVisible = false
-                        homeMasterRecycler.isInvisible = true
+                        // Same reason as the failure branch: the bar with the bell and the search
+                        // field is the list's header row, so the list stays on screen while the
+                        // shimmer fills the rest.
+                        homeMasterRecycler.isVisible = true
                         (homeMasterRecycler.adapter as? ParentItemAdapter)?.apply {
                             submitList(null)
                             clearState()
@@ -932,6 +1009,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     }
                 }
             }
+            updateTvApiBarFocus()
         }
 
         observeNullable(homeViewModel.popup) { item ->
@@ -953,7 +1031,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             }, dismissCallback = {
                 homeViewModel.popup(null)
                 bottomSheetDialog = null
-            }, deleteCallback = delete)
+            }, deleteCallback = delete, pageFailed = homeViewModel.pageFailed)
         }
 
         homeViewModel.reloadStored()
@@ -977,6 +1055,41 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 break
             }
         }*/
+    }
+
+    /**
+     * The bar's focus chain is written in the layout, but which of its icons exist is not: the
+     * random button follows a pref and whether the provider returned anything, the settings button
+     * follows the plugin, and reload and search follow the chosen provider. The layout also sends
+     * the last icon's key round to the provider button, so with the random button hidden - which
+     * is its default - a press at the end of the bar crossed the whole bar and skipped the icons
+     * in between. Point every visible icon at its visible neighbour instead, and do it again every
+     * time one of them appears or goes. The ids are logical, not physical: the rail and the bar
+     * stay correct in Arabic because MainActivity swaps the keys, not these.
+     */
+    private fun updateTvApiBarFocus() {
+        if (!isLayout(TV or EMULATOR)) return
+        val bar = binding ?: return
+        val icons = listOf(
+            bar.homeChangeApi,
+            bar.homePreviewSettingsButton,
+            bar.homePreviewReloadProvider,
+            bar.homePreviewSearchButton,
+            bar.homeRandomButtonTv,
+        )
+        val visible = icons.filter { it.visibility == View.VISIBLE }
+        visible.forEachIndexed { index, icon ->
+            icon.nextFocusRightId = when {
+                index + 1 < visible.size -> visible[index + 1].id
+                // The random button is the bar's far end and its right key wraps round to the
+                // provider button, which is the cycle it was reviewed with. Any other icon at the
+                // far end does nothing there instead of crossing the bar past the icons between.
+                icon.id == R.id.home_random_button_tv -> R.id.home_change_api
+                else -> View.NO_ID
+            }
+            icon.nextFocusLeftId =
+                if (index == 0) R.id.navigation_home else visible[index - 1].id
+        }
     }
 
     private fun updateTvRailFocus() {
@@ -1034,7 +1147,12 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             // Case 2: Focus is on plugin selector or nearby buttons -> Move to home navigation
             currentFocus.id == R.id.home_change_api ||
             currentFocus.id == R.id.home_preview_reload_provider ||
-            currentFocus.id == R.id.home_preview_search_button -> {
+            currentFocus.id == R.id.home_preview_search_button ||
+            // The bar's other two icons were missing from this list, so back on either of them
+            // left Home or opened the exit confirm while every other icon in the same bar
+            // stepped back to the provider button.
+            currentFocus.id == R.id.home_random_button_tv ||
+            currentFocus.id == R.id.home_preview_settings_button -> {
                 activity?.findViewById<View>(R.id.navigation_home)?.requestFocus()
             }
             // Case 3: Any other location -> Use default back behavior

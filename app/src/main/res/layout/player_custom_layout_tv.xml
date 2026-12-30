@@ -96,6 +96,48 @@
             android:visibility="gone" />
     </FrameLayout>
 
+    <View
+        android:id="@+id/blackout_edit_catcher"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Blackout rectangle: a child of the player root, before piphide, so it draws above the
+         video and below the whole control bar, and hiding the controls cannot hide it. Physical
+         left and top: a rectangle over a video has no reading direction. -->
+    <FrameLayout
+        android:id="@+id/blackout_rect"
+        android:layout_width="120dp"
+        android:layout_height="60dp"
+        android:background="@drawable/bg_blackout"
+        android:clickable="false"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:visibility="gone"
+        android:layout_gravity="left|top"
+        tools:visibility="visible">
+
+        <View
+            android:id="@+id/blackout_move_handle"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="top|left"
+            android:layout_margin="3dp"
+            android:background="@drawable/bg_blackout_handle"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <View
+            android:id="@+id/blackout_resize_handle"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="bottom|right"
+            android:layout_margin="3dp"
+            android:background="@drawable/bg_blackout_handle"
+            android:visibility="gone"
+            tools:visibility="visible" />
+    </FrameLayout>
+
     <FrameLayout
         android:id="@+id/piphide"
         android:layout_width="match_parent"
@@ -322,22 +364,18 @@
             android:layout_height="match_parent"
             android:padding="16dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/skip_chapter_button"
-                style="@style/VideoButtonTV"
-                android:layout_width="150dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="100dp"
-                android:maxLines="1"
-                android:nextFocusLeft="@id/player_pause_play"
-                android:nextFocusUp="@id/player_restart"
-                android:nextFocusDown="@id/player_pause_play"
-                android:textSize="15sp"
-                android:visibility="gone"
-                app:layout_constraintBottom_toTopOf="@+id/bottom_player_bar"
-                app:layout_constraintEnd_toEndOf="parent"
-                tools:text="Skip Opening"
-                tools:visibility="visible" />
+            <!-- Blackout rectangle: a free black cover the user drags over the picture to hide
+                 part of it. The tree order here is video < the edit-mode catcher < this
+                 rectangle < controls < subtitles, so the bar stays usable and the subtitles stay
+                 readable over the rectangle. Do not move the rectangle above the controls, and
+                 do not move it above subtitle_holder.
+
+                 In edit mode it carries two handles: one to move it, one on its bottom-right
+                 corner to set its length and width. Both are physical, not reading-direction
+                 aware, because a rectangle over a video has no reading direction. -->
+
+
+
 
             <FrameLayout
                 android:id="@+id/player_top_holder"
@@ -867,11 +905,64 @@
                 android:layout_marginStart="64dp"
                 android:layout_marginEnd="64dp"
                 android:layout_marginBottom="10dp"
-                android:gravity="center_vertical"
+                android:gravity="bottom"
                 android:orientation="vertical"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toStartOf="parent">
+
+                <!-- The chip block: a LinearLayout, the same type the phone layout declares, so
+                     the phone binding can bind this layout. It sits inside the player bar as the
+                     first thing in it, so the chips travel with the bar instead of staying put
+                     while it moves: the intro chip on the left, the chapter chip on the right. -->
+                <LinearLayout
+                    android:id="@+id/player_chip_block"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/player_skip_intro_button"
+                        style="@style/VideoButtonTV"
+                        app:icon="@drawable/ic_baseline_skip_next_24"
+                        android:layout_width="wrap_content"
+                        android:layout_height="25dp"
+                        android:layout_marginStart="64dp"
+                        android:layout_marginLeft="64dp"
+                        android:layout_marginBottom="8dp"
+                        android:maxLines="1"
+                        android:nextFocusDown="@id/player_pause_play"
+                        android:nextFocusLeft="@id/player_pause_play"
+                        android:nextFocusRight="@id/player_pause_play"
+                        android:nextFocusUp="@id/player_restart"
+                        android:textSize="14sp"
+                        android:visibility="gone"
+                        tools:text="Skip intro 1:25"
+                        tools:visibility="visible" />
+
+                    <Space
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <!-- The chapter chip: the television used to put it at the right end of the
+                         row above the bar, so it keeps that place here. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/skip_chapter_button"
+                        style="@style/VideoButtonTV"
+                        android:layout_width="150dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="100dp"
+                        android:maxLines="1"
+                        android:nextFocusLeft="@id/player_pause_play"
+                        android:nextFocusUp="@id/player_skip_intro_button"
+                        android:nextFocusDown="@id/player_pause_play"
+                        android:textSize="15sp"
+                        android:visibility="gone"
+                        tools:text="Skip Opening"
+                        tools:visibility="visible" />
+                </LinearLayout>
 
                 <androidx.constraintlayout.widget.ConstraintLayout
                     android:id="@+id/player_video_bar"
@@ -956,6 +1047,24 @@
                         app:scrubber_dragged_size="26dp"
                         app:scrubber_enabled_size="24dp"
                         app:unplayed_color="@color/videoProgress" />
+
+                    <!-- Watched-point marker, drawn over the bar at the configured percentage.
+                         Not clickable and not focusable, so it never takes a touch from the bar. -->
+                    <View
+                        android:id="@+id/watch_point_marker"
+                        android:layout_width="4dp"
+                        android:layout_height="14dp"
+                        android:background="@drawable/bg_watch_point_marker"
+                        android:clickable="false"
+                        android:focusable="false"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone"
+                        app:layout_constraintBottom_toBottomOf="@id/exo_progress"
+                        app:layout_constraintEnd_toEndOf="@id/exo_progress"
+                        app:layout_constraintHorizontal_bias="0.9"
+                        app:layout_constraintStart_toStartOf="@id/exo_progress"
+                        app:layout_constraintTop_toTopOf="@id/exo_progress"
+                        tools:visibility="visible" />
 
                     <TextView
                         android:id="@id/exo_duration"
@@ -1046,12 +1155,37 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_rotate_btt"
                             style="@style/VideoButton"
+                            android:nextFocusLeft="@id/player_pause_play"
+                            android:nextFocusRight="@id/player_blackout_btt"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusDown="@id/player_blackout_btt"
                             android:visibility="gone" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_blackout_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_rotate_btt"
+                            android:nextFocusRight="@id/player_preload_btt"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusDown="@id/player_skip_op"
+                            android:text="@string/blackout_bar"
+                            android:visibility="gone"
+                            app:icon="@drawable/ic_blackout_24" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_preload_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_blackout_btt"
+                            android:nextFocusRight="@id/player_skip_op"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusDown="@id/player_skip_op"
+                            android:text="@string/player_preload_button_default"
+                            app:icon="@drawable/hourglass_24" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_skip_op"
                             style="@style/VideoButtonTV"
-                            android:nextFocusLeft="@id/player_pause_play"
+                            android:nextFocusLeft="@id/player_preload_btt"
                             android:nextFocusRight="@id/player_skip_episode"
                             android:nextFocusUp="@id/player_pause_play"
                             android:nextFocusDown="@id/player_skip_episode"
@@ -1096,15 +1230,33 @@
                             android:id="@+id/player_subtitle_offset_btt"
                             style="@style/VideoButtonTV"
                             android:nextFocusLeft="@id/player_speed_btt"
-                            android:nextFocusRight="@id/player_sources_btt"
+                            android:nextFocusRight="@id/player_translate_btt"
                             android:nextFocusUp="@id/player_pause_play"
-                            android:nextFocusDown="@id/player_sources_btt"
+                            android:nextFocusDown="@id/player_translate_btt"
                             android:text="@string/subtitle_offset"
 
                             android:visibility="gone"
                             app:icon="@drawable/ic_outline_subtitles_24"
                             tools:visibility="visible" />
 
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_translate_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_subtitle_offset_btt"
+                            android:nextFocusRight="@id/player_sources_btt"
+                            android:nextFocusUp="@id/player_restart"
+                            android:nextFocusDown="@id/player_sources_btt"
+                            android:text="@string/machine_translate"
+                        
+                            android:visibility="gone"
+                            app:icon="@drawable/ic_baseline_language_24"
+                            tools:visibility="visible" />
+
+                        <!-- Left goes to subtitle offset rather than to translate: translate is
+                             hidden when the pair switch is off. The safety is not the attribute - the
+                             framework skips an invisible target and falls back to its own geometric
+                             search - but pointing at a node that is usually there keeps that
+                             fallback off the path. -->
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_sources_btt"
                             style="@style/VideoButtonTV"
@@ -1130,13 +1282,14 @@
                             android:id="@+id/player_compressor_btt"
                             style="@style/VideoButtonTV"
                             android:nextFocusLeft="@id/player_tracks_btt"
-                            android:nextFocusRight="@id/player_skip_op"
-                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusRight="@id/player_blackout_btt"
+                            android:nextFocusUp="@id/player_skip_intro_button"
                             android:nextFocusDown="@id/player_skip_op"
                             android:text="@string/compressor"
                             app:icon="@drawable/ic_compressor_24" />
                     </LinearLayout>
                 </HorizontalScrollView>
+
             </LinearLayout>
         </androidx.constraintlayout.widget.ConstraintLayout>
     </FrameLayout>

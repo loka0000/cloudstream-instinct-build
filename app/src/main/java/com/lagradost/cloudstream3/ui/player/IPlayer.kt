@@ -59,6 +59,13 @@ data class PositionEvent(
     val seekMs : Long get() = toMs - fromMs
 }
 
+/** Emitted only when the player advances through the configured watched point. */
+data class PlaybackWatchedEvent(
+    val position: Long,
+    val duration: Long,
+    override val source: PlayerEventSource = PlayerEventSource.Player,
+) : PlayerEvent()
+
 /** player error when rendering or misc, used to display toast or log */
 data class ErrorEvent(
     val error: Throwable,

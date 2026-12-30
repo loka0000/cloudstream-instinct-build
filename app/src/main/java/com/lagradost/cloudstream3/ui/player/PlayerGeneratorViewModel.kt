@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper.ge
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.LinkPreferences
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.videoskip.SkipAPI
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
@@ -60,6 +61,8 @@ data class VideoState(
     val loading: Resource<Unit> = Resource.Loading(),
     val generatorState: GeneratorState? = null,
     val instance: Int,
+    /** The extension these links came from; item 27's hide and order are per extension. */
+    val apiName: String? = null,
 ) {
     /**
      * This acts as a local cache for sorted links that are not copied over by the copy constructor.
@@ -112,6 +115,14 @@ data class VideoState(
         }.sortedBy {
             // negative because we want to sort highest quality first
             -it.priority
+        }.let { byPriority ->
+            // His own order comes last, so a promoted server really is the first row; sortedBy is
+            // stable, so everything outside his order keeps the quality order.
+            val order = LinkPreferences.order(null, apiName)
+            if (order.isEmpty()) byPriority else byPriority.sortedBy { display ->
+                val name = display.link.first?.name ?: display.link.second?.name ?: ""
+                order.indexOf(name.trim()).let { if (it < 0) order.size else it }
+            }
         }.also { value -> sortedLinks[qualityProfile] = value }
     }
 
@@ -400,7 +411,8 @@ class PlayerGeneratorViewModel : ViewModel() {
                         allMeta = gen.videos
                     )
                 },
-                instance = instance + 1
+                instance = instance + 1,
+                apiName = (generator as? RepoLinkGenerator)?.page?.apiName
             )
         }
 
@@ -411,7 +423,14 @@ class PlayerGeneratorViewModel : ViewModel() {
                     sourceTypes = sourceTypes,
                     clearCache = forceClearCache,
                     callback = { link ->
-                        if (isActive)
+                        // Item 27: a server or a quality he put away is not offered in the player
+                        // either, not only in the picker.
+                        val apiName = (generator as? RepoLinkGenerator)?.page?.apiName
+                        // The callback hands a pair of link and uri; only a real link is judged.
+                        val extractor = link.first
+                        val hidden = extractor != null &&
+                                LinkPreferences.apply(null, apiName, listOf(extractor)).isEmpty()
+                        if (isActive && !hidden)
                             modifyState {
                                 add(link)
                             }

@@ -1,4 +1,19 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+        The share sheet's window. The popup is shown from the trampoline, not from the app, so the
+        window under it must be transparent and draw nothing: the app he shared from stays visible
+        behind the popup and he is returned to it the moment the popup closes. An AppCompat theme
+        because the popup is an AlertDialog, which refuses anything else.
+    -->
+    <style name="ShareDownloadTheme" parent="AppTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <!-- Base application theme. Material3 -->
     <style name="AppTheme" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@drawable/splash_background</item>
@@ -879,7 +894,6 @@
         <item name="strokeColor">@color/transparent</item>
         <item name="backgroundTint">@color/transparent</item>
         <item name="rippleColor">@color/video_button_ripple</item>
-        <item name="android:shadowColor">@color/transparent</item>
 
         <item name="cornerRadius">3dp</item>
         <item name="iconTint">@color/white</item>
@@ -935,7 +949,13 @@
         <item name="backgroundTint">@null</item>
         <item name="android:background">@drawable/player_button_tv_attr</item>
         <item name="rippleColor">@color/white</item>
-        <item name="android:shadowColor">@color/transparent</item>
+        <!-- Item 8: a dark halo on the words and the icons, so they stay readable over a bright
+             frame. The colour was transparent, which is why the labels disappeared into the
+             picture. Nothing else about the button changes: same size, same tint, same shape. -->
+        <item name="android:shadowColor">#CC000000</item>
+        <item name="android:shadowRadius">6</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">1</item>
 
         <item name="iconTint">@color/player_on_button_tv_attr</item>
         <item name="textColor">@color/player_on_button_tv_attr</item>
@@ -991,7 +1011,11 @@
         <item name="backgroundTint">@null</item>
         <item name="android:background">@drawable/player_button_tv</item>
         <item name="rippleColor">@color/white</item>
-        <item name="android:shadowColor">@color/transparent</item>
+        <!-- Item 8: a dark halo on the words, so they stay readable over a bright frame. -->
+        <item name="android:shadowColor">#CC000000</item>
+        <item name="android:shadowRadius">6</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">1</item>
 
         <item name="iconTint">@color/player_on_button_tv</item>
         <item name="textColor">@color/player_on_button_tv</item>

@@ -108,6 +108,19 @@ object SettingsFragmentScreen : Screen {
                 R.string.pref_category_links
             )
         ),
+        // Item 16: the features page, where each change we made has its own switch. It was built
+        // against the old settings layout, which this screen replaced, so it never showed.
+        SettingsNavigation(
+            title = R.string.settings_features_title,
+            navigation = R.id.action_navigation_global_to_navigation_settings_features,
+            // The features page is a fragment of its own, so this row only navigates; the screen
+            // here exists so the settings search can find its switches.
+            screen = SettingsFeaturesScreen,
+            icon = R.drawable.build_24px,
+            subtitle = persistentListOf(
+                R.string.features_summary
+            )
+        ),
         SettingsNavigation(
             title = R.string.category_player,
             navigation = R.id.action_navigation_global_to_navigation_settings_player,

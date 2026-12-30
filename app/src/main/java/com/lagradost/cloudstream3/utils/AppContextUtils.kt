@@ -73,6 +73,7 @@ import com.lagradost.cloudstream3.plugins.RepositoryManager
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.APP_STRING_RESUME_WATCHING
 import com.lagradost.cloudstream3.syncproviders.providers.Kitsu
 import com.lagradost.cloudstream3.ui.WebviewFragment
+import com.lagradost.cloudstream3.ui.player.NEXT_WATCH_EPISODE_PERCENTAGE
 import com.lagradost.cloudstream3.ui.player.SubtitleData
 import com.lagradost.cloudstream3.ui.result.ResultFragment
 import com.lagradost.cloudstream3.ui.settings.Globals
@@ -437,6 +438,48 @@ object AppContextUtils {
         return settingsManager.getBoolean(this.getString(R.string.show_trailers_key), true)
     }
 
+    /** Percentage of a video that counts as watched; a player setting, 90 unless changed. */
+    fun Context.watchedPercentage(): Int = PreferenceManager.getDefaultSharedPreferences(this)
+        .getInt(getString(R.string.watched_threshold_key), NEXT_WATCH_EPISODE_PERCENTAGE)
+        .coerceIn(1, 100)
+
+    /** The preference name one series' own watched point is kept under. */
+    private fun seriesWatchedName(key: String) = "series_watched_percent_$key"
+
+    /**
+     * The watched point this series carries of its own, or null when it follows the setting.
+     *
+     * A series gets one by dragging the mark on the player's bar: a series with twenty-minute
+     * episodes and one with fifty-minute episodes do not end at the same percentage, and the mark
+     * was one number for all of them.
+     */
+    fun Context.seriesWatchedPercentage(key: String?): Int? =
+        key?.takeIf { it.isNotBlank() }?.let { name ->
+            PreferenceManager.getDefaultSharedPreferences(this)
+                .getInt(seriesWatchedName(name), -1)
+                .takeIf { percent -> percent in 1..100 }
+        }
+
+    /** The watched point to use for [key]: the series' own when it has one, the setting otherwise. */
+    fun Context.watchedPercentageFor(key: String?): Int =
+        seriesWatchedPercentage(key) ?: watchedPercentage()
+
+    /**
+     * Remembers [percent] as this series' own watched point, or clears it.
+     *
+     * 100 is the end of the bar, which is not a point worth keeping: it clears the series so it
+     * follows the setting again.
+     */
+    fun Context.setSeriesWatchedPercentage(key: String?, percent: Int) {
+        val name = key?.takeIf { it.isNotBlank() } ?: return
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        if (percent !in 1..99) {
+            prefs.edit().remove(seriesWatchedName(name)).apply()
+        } else {
+            prefs.edit().putInt(seriesWatchedName(name), percent).apply()
+        }
+    }
+
     fun Context.shouldShowPlayerMetadata(): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         return prefs.getBoolean(
@@ -593,6 +636,17 @@ object AppContextUtils {
         fallbackWebview: Boolean = false,
         fragment: Fragment? = null,
     ) = (this.getActivity() ?: activity)?.runOnUiThread {
+        // The app's own browser, the way Aniyomi opens a page: a link does not leave for another
+        // app unless he asks for it from inside that browser. It has a switch of its own now, and
+        // off hands the link back to the phone's browser rather than only hiding the way in.
+        val inApp = !fallbackWebview &&
+            com.lagradost.cloudstream3.utils.FeatureFlags.isOn(
+                com.lagradost.cloudstream3.utils.FeatureFlags.IN_APP_BROWSER
+            )
+        if (inApp) {
+            com.lagradost.cloudstream3.ui.webview.InAppBrowserActivity.open(this@openBrowser, url)
+            return@runOnUiThread
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW)
             intent.data = url.toUri()
