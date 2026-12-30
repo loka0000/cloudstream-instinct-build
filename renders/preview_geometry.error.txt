@@ -1,1 +1,1 @@
-previewVisible=true previewWidth=600 previewHeight=339 hasImage=true barHeightWithoutPreview=612 barHeightWithPreview=612 previewTop=370
+previewVisible=true previewWidth=600 previewHeight=339 hasImage=true barHeightWithoutPreview=603 barHeightWithPreview=603 previewTop=379
