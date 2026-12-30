@@ -77,6 +77,7 @@ jobs:
             ./gradlew $TARGETS --stacktrace --no-daemon > /tmp/build.log 2>&1
             code=$?
             echo "gradle exit code after retry: $code"
+          fi
           {
             echo "### Compile result: exit $code"
             echo "patch sha256: $(sha256sum $(ls -1 current-patch*.patch | sort -V | tail -n 1) | cut -d' ' -f1)"
