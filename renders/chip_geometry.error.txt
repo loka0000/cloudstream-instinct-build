@@ -1,1 +1,1 @@
-chipTop=606 chipHeight=120 chipLeft=15 bottomBarTop=462 bottomBarHeight=588 videoBarTop=750 screenHeight=1080
+chipTop=447 chipHeight=120 chipLeft=15 bottomBarTop=303 bottomBarHeight=747 videoBarTop=591 screenHeight=1080
