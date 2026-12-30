@@ -59,22 +59,30 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: gradle-m2-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          # The key names the toolchain, not the tree: every patch touches app/build.gradle.kts,
+          # and a key that changes with it meant a cold cache and a download on every single run.
+          key: gradle-m2-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: |
             gradle-m2-${{ runner.os }}-
 
       - name: Robolectric's Android jar, on disk before any test
         run: |
-          set -e
+          # Seeding the repository is a shortcut, never a gate: if the mirror will not answer the
+          # run goes on to the tests, which retry once on the fetcher's own error.
+          set +e
           VERSION=14-robolectric-10818077-i7
           DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$VERSION"
           JAR="$DIR/android-all-instrumented-$VERSION.jar"
           if [ -s "$JAR" ]; then echo "already on disk: $JAR"; exit 0; fi
           mkdir -p "$DIR"
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
+          # A maven mirror answers 429 when the shared runner's address has been busy, and curl
+          # waits as long as the Retry-After header asks - one 429 parked this step for six hours
+          # and the run with it. The wait is bounded here.
+          curl --fail --location --retry 3 --retry-delay 3 --retry-max-time 120 --max-time 60 \
             -o "$JAR" \
-            "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$VERSION/android-all-instrumented-$VERSION.jar"
-          ls -l "$JAR"
+            "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$VERSION/android-all-instrumented-$VERSION.jar" \
+            || echo "seed skipped: the mirror did not answer"
+          ls -l "$JAR" 2>/dev/null || true
 
       - name: Compile and unit tests
         run: |
